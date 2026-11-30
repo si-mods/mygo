@@ -5,6 +5,180 @@ product document: `docs/` is published on the website, and a page added
 there is picked up by the docs nav. Nothing here was sent to egoist/mygo.
 The candidates at the end are an assessment only.
 
+## 2026-11-30
+
+Sync of `upstream/main` into a fresh branch from current fork `main`.
+No open pull requests were on the fork. si-mods/mygo is still a fork of
+egoist/mygo, and both default branches are still `main`.
+
+| | |
+| --- | --- |
+| Fork tip started from | `1fd2b090` — retry a SHA256SUMS upload that loses a race ([#54](https://github.com/si-mods/mygo/pull/54)) |
+| Upstream tip merged | `59401127` — find a deleted file's lines where they show; show a patch's one empty line ([egoist/mygo#2516](https://github.com/egoist/mygo/pull/2516)) |
+| Merge base | `a0eaaaaf` — the tip the last merged sync ([#44](https://github.com/si-mods/mygo/pull/44)) already contained |
+| Compare `origin/main...upstream/main` before the merge | 71 fork-only, 224 upstream-only |
+| Upstream range | `a0eaaaaf..59401127` |
+| Merge commit | `1f8930f5` |
+| Pull request | `sync-upstream-20261130`, opened into `main` |
+
+Upstream in that range is unreleased (latest tag is still v0.10.0). It
+includes a window placed at `WindowOptions.Position` even at 0, 0
+([#2186](https://github.com/egoist/mygo/pull/2186)), a titled macOS
+window's `CornerRadius` drawn by AppKit
+([#2261](https://github.com/egoist/mygo/pull/2261)), a paste as its own
+undo step ([#2232](https://github.com/egoist/mygo/pull/2232)), Copy with
+nothing selected falling through to shortcuts
+([#2245](https://github.com/egoist/mygo/pull/2245)), `SplitSecond` and
+`SplitLimits` ([#1967](https://github.com/egoist/mygo/pull/1967),
+[#2051](https://github.com/egoist/mygo/pull/2051)), a text area's
+`NoWrap` ([#1961](https://github.com/egoist/mygo/pull/1961)), update
+requests kept on HTTPS and the archive kept inside the app
+([#2270](https://github.com/egoist/mygo/pull/2270)), the installed
+version shown in Settings > Apps
+([#1952](https://github.com/egoist/mygo/pull/1952)), Ghostty themes read
+on Windows ([#1861](https://github.com/egoist/mygo/pull/1861)), a theme
+cursor color keeping its alpha
+([#2481](https://github.com/egoist/mygo/pull/2481)), reduced motion from
+the Linux settings portal
+([#1963](https://github.com/egoist/mygo/pull/1963)), and the editor
+finding a deleted file's lines where they show
+([#2516](https://github.com/egoist/mygo/pull/2516)). Fork-only work kept
+on top includes SystemGlass, `SetDrawMenus`, `Theme.Menu` and the style
+hooks from [#50](https://github.com/si-mods/mygo/pull/50)–[#52](https://github.com/si-mods/mygo/pull/52),
+`LinkPath`, OSC 9;4 `OnProgress`, `makeExecutable`, the half-minute
+updater retry, libghostty-vt 1.0.1, `ReadsClipboard`, performable
+Command+C / Control+Shift+C, the autolink / path-link fixes, `v.top`,
+wide-cell selection ([#48](https://github.com/si-mods/mygo/pull/48)),
+X11 corner rounding ([#42](https://github.com/si-mods/mygo/pull/42)),
+`Painter.Pointer` / `WatchPointer`
+([#46](https://github.com/si-mods/mygo/pull/46)), shader `LoopRuns`
+([#45](https://github.com/si-mods/mygo/pull/45)), and the SHA256SUMS
+upload retry ([#54](https://github.com/si-mods/mygo/pull/54)).
+
+### Conflicts
+
+Six textual conflicts. The other files both sides changed since
+`a0eaaaaf` auto-merged; those were read. No generated file conflicted.
+`go generate ./ui` matched the auto-merged `ui/api_gen.go`.
+
+| File | Root cause | What we kept |
+| --- | --- | --- |
+| `internal/platform/platform.go` | The `CornerRadius` comment. Fork [#42](https://github.com/si-mods/mygo/pull/42) names the X11 cut (`CornerSurface`, hidden title bar included). Upstream [#2261](https://github.com/egoist/mygo/pull/2261) names a titled macOS window's corners, drawn by AppKit. | Both sentences. |
+| `internal/update/update.go` | Fork `Perm` (exec bits for Windows-built archives) and upstream `MaxUnpackedSize` (refuse an archive that unpacks past 8 GiB) landed in the same slot, before `ExtractArchive`. | Both. `WriteArchive` still calls `Perm`. `ExtractArchive` still stops past `MaxUnpackedSize` and still writes through `os.Root`. |
+| `plugins/terminal/internal/vt/render.go` | Upstream [#2410](https://github.com/egoist/mygo/pull/2410) reads a cell's style into `RenderState.cell` so the pointer does not escape to the heap, and sets `style.size`. The fork's libghostty-vt 1.0.1 style is flags and has no `size` field. | Upstream's reused `r.cell`, zeroed with `style{}`. The flags read stays (`styleBold` and the rest). `size` was not put back. `CellGraphemes` stays the 1.0.1 `codepointBuffer`. |
+| `ui/input.go` | Two hunks. Fork `pressedKey` feeds a menu command the key that chose it. Upstream inlined that logic, records `keyHandled`, and closes the phone edit menu (`touchText.menu`) when a command is chosen. | `pressedKey` stays a function. `SurfaceCommand` sets `touchText.menu` false and still passes `key`, `physical`, `mods`, and `repeat`. `keyDownPhysical` calls `pressedKey`, then sets `keyHandled` false, and the returns that a handler took still set it true. |
+| `ui/paint.go` | Fork `isSystemGlass` keeps a SystemGlass element out of a fade group, on the old `paintGroup` pointer. Upstream [#2477](https://github.com/egoist/mygo/pull/2477) loads the group painters atomically (`groupFuncs`). | `groups := groupFuncs.Load()`, and the condition still has `!isSystemGlass(e)`. `windowCorners` and `roundFrame` were not in the conflict; both call sites stayed. A material still paints with `p.part` ([#47](https://github.com/si-mods/mygo/pull/47)). |
+| `updater.go` | Fork `makeExecutable` ran in `if runtime.GOOS == "linux"`. Upstream [#1952](https://github.com/egoist/mygo/pull/1952) made that a switch, with a Windows case that writes the version into Settings > Apps. | The switch. The Linux case calls `makeExecutable`, then `RefreshDesktopEntry`. The Windows case calls `RefreshUninstallEntry`. `httpRetries` is still `1s`, `5s`, `20s`. |
+
+`internal/linux/corners.go`, `corners_test.go`, and
+`internal/e2e/corners_linux_test.go` already carry
+`linux && !android && (amd64 || arm64)`, the same tag as the rest of
+`internal/linux`. `GOOS=android GOARCH=arm64 go list -e` has no Go files
+for that package; `corners.go` is among the ignored files.
+
+### Semantic review of auto-merged files
+
+| File | What both sides needed | Resolution |
+| --- | --- | --- |
+| `ui/menu.go`, `ui/popovermenu.go` | Upstream's undo and redo ask `canTakeBack`, and a repeated letter in a drawn menu goes to the next item. The fork still styles every drawn menu from `Theme.Menu`, including `Text` / `TextMuted`, and aims a submenu. | Upstream `canTakeBack` and the repeated-letter walk. `themed` still passes `parts.level`. A disabled item is still not `Disabled`. `SetDrawMenus` stays. |
+| `ui/runtime.go`, `ui/context.go` | Upstream publishes touch handling, text stroke, and z-order atomically, and records `Truncated` and `passClick`. The fork places SystemGlass after present and watches the pointer (`WatchPointer`). | Both. `placeSystemGlass()` after `placeNativeGlass` in `runFrame` and after `present` in `repaintFrame`. `watchRate` is cleared at the start of both. |
+| `ui/widgets.go` | Upstream lines a check box and a radio up by the label's baseline, and lets a stepped slider reach a maximum its steps add up to. The fork's `Theme.Button`, `Theme.Select`, `Theme.Checkbox`, and `Theme.Radio` style those controls. | Both. Labels set `baseline`. The theme hooks run after the base style. A select with `Theme.Select` calls `styleButtonBase`, so it is not styled twice. |
+| `ui/editor.go` | Upstream's paste is its own undo step, and a sideways selection in a `NoWrap` area keeps going. The fork's `editEvent` still carries the command's physical key. | Both. `insert` and `paste` share `insertText`. `editEvent.physical` stays. |
+| `ui/editor/theme.go` | Fork only, since `a0eaaaaf`. | The syntax palette still follows `isDark(t.Background)`, not `t.Dark`. |
+| `ui/window.go`, `window.go`, `docs/windows.md` | Upstream `WindowOptions.Position`, a restored window fitted to the work area, and the maximize button linked atomically. Fork X11 `CornerRadius`. | Both. `platformOptions` uses `Position` when it is set, including 0, 0. The `CornerRadius` comment still names X11 and now names a titled macOS window. |
+| `internal/platform/surface.go` | Upstream `HideEditMenu` and `SurfaceEvent.Handled`. Fork `SystemGlassSurface` and `CornerSurface`. | Sibling types. SystemGlass was not folded into `GlassSurface`. X11 rounding was not folded into `ContentCorners`. |
+| `internal/darwin/surface.go`, `testhooks.go` | Upstream skips the input method when a handler took the key (`Handled`). Fork SystemGlass panes. | `Handled` returns before `interpretKeyEvents`. `systemGlass` and `TestSystemGlass` stay. `destroy` still calls `destroySystemGlass`. Upstream's tray-position hooks stayed too. |
+| `plugins/terminal/paint.go` | Upstream [#2481](https://github.com/egoist/mygo/pull/2481) keeps a theme cursor's alpha. The fork still sets `v.top` and widens a selection or a search highlight onto a full wide cell ([#48](https://github.com/si-mods/mygo/pull/48)). | Both. `v.top` is still set after the cursor is known and before `updateRows`. |
+| `plugins/terminal/mygo-plugin.json` | Unchanged upstream since `a0eaaaaf`. | Fork pin. ghostty `108cacb` (1.0.1), binaries on si-mods/mygo. Upstream is still `befcdfd`. |
+| `docs/plugins/terminal.md`, `docs/ui/styling.md`, `docs/architecture.md` | Upstream documents Windows Ghostty themes, KDE's instant animations, and the new window and phone behavior. The fork documents `LinkPath`, directories, SystemGlass, and the X11 corner row. | Both. The SystemGlass paragraph stays next to the other internals. The corner table row stays a sibling of the vibrancy row. |
+| `internal/update/update_test.go` | Both sides appended tests. | Fork `Perm` cases and upstream's `MaxUnpackedSize` case. |
+| `updater.go` (the rest) | Upstream refuses a redirect off HTTPS ([#2270](https://github.com/egoist/mygo/pull/2270)) and marks the offering window before it shows ([#2364](https://github.com/egoist/mygo/pull/2364)). | Both, on top of `makeExecutable` and the half-minute `httpRetries`. |
+
+### Behavior that must keep working
+
+The 2026-11-23 list still applies. In addition:
+
+- `pressedKey` is what a menu command and a key down both use. A command still carries its key, and the phone edit menu still closes when the command is chosen.
+- A faded SystemGlass element stays flat under `groupFuncs`, the same as it did under `paintGroup`.
+- `CellStyle` reads into `RenderState.cell`. The style value is the 1.0.1 flags struct. It has no `size`.
+- `makeExecutable` still runs on Linux after a successful install, before the desktop entry is refreshed. Windows still records the version.
+- `Perm` and `MaxUnpackedSize` both apply.
+- `WindowOptions.Position` places a window at 0, 0. X11 rounding is still `CornerSurface`, and a titled macOS window's corners are still AppKit's.
+- A selection or a search highlight covers a wide cell whole. `v.top` still runs after the cursor is known.
+- `Theme.Button`, `Theme.Select`, `Theme.Checkbox`, `Theme.Radio`, `Theme.Segmented`, and `MenuStyle.Text` / `TextMuted` still style those controls. A zero value keeps the current look.
+- `Painter.Pointer` and `WatchPointer` still read the pointer. Shader `LoopRuns` still reports the bound. The syntax palette still follows the background's lightness.
+- Tooltip delay is 500ms, with the fade, and a submenu still uses the hover aim ([#53](https://github.com/si-mods/mygo/pull/53)).
+- A SHA256SUMS upload that loses the race is still retried ([#54](https://github.com/si-mods/mygo/pull/54)).
+
+### Tests
+
+`CGO_ENABLED=0 go build ./...`, `GOOS=darwin`, and `GOOS=windows` built.
+`GOOS=js GOARCH=wasm` built 176 packages, excluding `cmd/mygo`,
+`internal/e2e`, and `internal/forksync` (test files only; `go build` of
+that package by name reports no non-test files). `go vet` passed for
+linux, darwin, windows, `-tags mygo_noinspector`, and js/wasm (wasm vet
+was 177 packages, excluding `cmd/mygo` and `internal/e2e`).
+`GOOS=android GOARCH=arm64 go list -e` has an empty file list for
+`internal/linux`.
+
+`internal/forksync`, `internal/update`, `internal/linux`, `ui/shader`,
+`ui/editor`, and `plugins/terminal` passed. `ui` passed, including
+`TestDiffFrameAllocs`. `cmd/mygo` `TestChecksums`,
+`TestPublishGitHubChecksums`, `TestPublishGitHubChecksumsUploadRace`,
+and `TestPublishS3Checksums` passed. The root package's
+`TestMakeExecutable` and `TestHTTPGetRetries` passed.
+
+Regression coverage for this resolution: `TestMenuStyle*`,
+`TestDrawMenus*`, `TestSystemGlass*`, `TestPathAt`, `TestPathAtDrive`,
+`TestPathAtWindowsSpan`, `TestPathAtRows`, `TestIsDir`,
+`TestCommandClickDirs`, `TestViewShowsTheRowsAroundTheCursorOfATallerScreen`,
+`TestWideCharSelectionCoversFullCells`, `TestMakeExecutable`,
+`TestHTTPGetRetries`, `TestReadsClipboard`, `TestPerformableCopyKeys`,
+`TestCornerCuts`, `TestLoopRuns`, `TestWatchPointer*`,
+`TestButtonStyleAppliesOnlyToStandaloneButtons`,
+`TestCheckboxStyleCallsBoxAndMark`, `TestRadioStyleCallsDotAndMark`,
+`TestSegmentedStyleCallsTrackAndSegment`, `TestDefaultThemeBackground`,
+`TestRepaintPartsMaterial*`, `TestTooltipDelay`, `TestTooltipFade`,
+`TestPopoverMenuAimsAtSubmenu`, and
+`TestPublishGitHubChecksumsUploadRace`.
+
+`go generate ./ui` did not change `ui/api_gen.go`. GUI e2e on macOS,
+Windows, and Linux was not run: this host has no display session. The
+full `go test ./...` was not run. Zig is not installed, so
+`TestScaffoldBuilds` was not run. The nativegen tree was not edited.
+Do not delete or skip that test. The fork release stays `v0.10.1`.
+Upstream's version is still lower. No tag was created.
+
+### Hotspots
+
+The same files remain hot, and this sync collided on two of them again:
+`ui/paint.go` (`isSystemGlass` against `groupFuncs`, and the two corner
+clips) and `updater.go` (`makeExecutable` against the install switch).
+New ones this time: `ui/input.go` (`pressedKey` against `keyHandled`),
+`plugins/terminal/internal/vt/render.go` (the 1.0.1 style has no
+`size`), and `internal/update/update.go` (`Perm` next to
+`MaxUnpackedSize`).
+
+Smaller next time, beyond the 2026-11-23 list:
+
+- `groupFuncs.Load()` replaces `paintGroup != nil`. The SystemGlass
+  exclusion stays on that condition. Do not drop `!isSystemGlass(e)`.
+- `windowCorners` and `roundFrame` stay two clips. A titled macOS
+  corner is a third thing, AppKit's, and is not either clip.
+- `pressedKey` stays the function `SurfaceCommand` and
+  `keyDownPhysical` both call. `keyHandled = false` belongs at the
+  start of `keyDownPhysical`, after `pressedKey` returns.
+- `CellStyle` may reuse `r.cell`. Do not assign `style.size`: the
+  1.0.1 struct has flags and no size. Do not revert the pin to
+  `befcdfd` to make the upstream assignment compile.
+- `makeExecutable` is the first thing in the Linux case. The Windows
+  case is the version in Settings > Apps. Do not put `makeExecutable`
+  back in an `if` that drops the switch.
+- Keep `Perm` and `MaxUnpackedSize`. They are not two copies of one
+  check.
+- Linux files the fork adds still need `linux && !android`, matching
+  the rest of `internal/linux`.
+
 ## 2026-11-23
 
 Sync of `upstream/main` into a fresh branch from current fork `main`.
@@ -501,12 +675,15 @@ Smaller next time:
 
 ## Upstream candidates
 
-Checked against `a0eaaaaf` on 2026-11-23. `git grep` of that tree and a
-search of egoist/mygo issues and pull requests found no existing item
-for `LinkPath`, `OnProgress`, `makeExecutable`, `Theme.Menu` /
-`MenuStyle`, `ReadsClipboard`, `SystemGlass`, or `SetDrawMenus`.
-Markdown autolinks are a different feature. Nothing was opened or
-commented on egoist/mygo.
+Checked against `59401127` on 2026-11-30. `git grep` of that tree, and
+a search of egoist/mygo issues and pull requests, found no existing
+item for `LinkPath`, terminal `OnProgress`, `makeExecutable`,
+`Theme.Menu` / `MenuStyle`, `ReadsClipboard`, `SystemGlass`,
+`SetDrawMenus`, `WatchPointer`, `LoopRuns`, or the theme hooks below.
+[egoist/mygo#2150](https://github.com/egoist/mygo/pull/2150) is download
+progress (`Download.OnProgress`), a different feature from the
+terminal's OSC 9;4. Markdown autolinks are a different feature too.
+Nothing was opened or commented on egoist/mygo.
 
 ### Worth sending
 
@@ -531,10 +708,12 @@ commented on egoist/mygo.
 4. **Updater gateway budget of about half a minute.** Upstream
    `httpRetries` is still `1s`, `3s` (three tries). [#1436](https://github.com/egoist/mygo/pull/1436)
    is that short budget. [#875](https://github.com/egoist/mygo/pull/875)
-   retries a stalled body, which this sync already contains. Neither
-   covers a gateway that times out for some seconds. Fork budget: `1s`,
-   `5s`, `20s`. Test: `TestHTTPGetRetries`. Low compatibility risk if
-   the waits stay bounded.
+   retries a stalled body, which this sync already contains.
+   [#2270](https://github.com/egoist/mygo/pull/2270) refuses a redirect
+   off HTTPS; this sync took that, and it does not lengthen the waits.
+   Neither covers a gateway that times out for some seconds. Fork
+   budget: `1s`, `5s`, `20s`. Test: `TestHTTPGetRetries`. Low
+   compatibility risk if the waits stay bounded.
 
 5. **`Theme.Menu`.** Still absent. A theme-wide style for menus drawn
    in the window (panel function, row height, radius, padding,
@@ -596,7 +775,10 @@ commented on egoist/mygo.
     (1.0.1), and the binaries are published on si-mods/mygo releases.
     Worth upstream having a newer pin, but an upstream pull request
     needs egoist to publish those builds. Not a drop-in patch. No
-    dedicated 1.0.1 bump was found in egoist/mygo pull requests.
+    dedicated 1.0.1 bump was found in egoist/mygo pull requests. This
+    sync kept the pin and adapted [#2410](https://github.com/egoist/mygo/pull/2410)
+    (reuse `RenderState.cell`) to the flags struct, which has no
+    `size`. Sending the pin would remove that adaptation.
 
 12. **X11 rounding of undecorated window corners**
     ([si-mods/mygo#42](https://github.com/si-mods/mygo/pull/42)).
@@ -612,7 +794,77 @@ commented on egoist/mygo.
     if it stays a sibling of `ContentCorners` rather than a second copy
     of `roundFrame`. Tests: `internal/linux` `TestCorner`,
     `ui/corners_test.go`. Linux GUI e2e (`internal/e2e/corners_linux_test.go`)
-    was not run here.
+    was not run here. [#2261](https://github.com/egoist/mygo/pull/2261)
+    draws a titled macOS window's corners in AppKit. This sync took
+    that. It does not cut an X11 window.
+
+13. **Shader `LoopRuns`.** Absent. Reports how many times a shader's
+    loop bodies run for one pixel, and whether the bounds are known,
+    before a frame draws it. Additive. Test: `TestLoopRuns`. No repeat
+    conflict today; the shader package was fork-only in this range.
+
+14. **`Painter.Pointer` and `WatchPointer`.** Absent. A drawing reads
+    the pointer in the window and asks to be painted again when it
+    moves, at a frame rate it names. Tests: `TestWatchPointer*`. This
+    sync auto-merged the fields into `ui/runtime.go` and the check at
+    the end of `ui/input.go`. Sending it removes that half of the
+    `input.go` collision. `pressedKey`, which a menu command still
+    uses, stays a separate fork behavior on the same file.
+
+15. **A material that asks for frames paints as a part.** Absent as
+    this fix. `background` calls `p.part` for `fillMaterial`, so a
+    material that wants another frame is painted again with the other
+    parts instead of being dropped. Tests: `TestRepaintPartsMaterial*`.
+    Small. It is one line of the `paint.go` collision, next to
+    `isSystemGlass`, and can ship on its own.
+
+16. **Wide-cell selection and search highlights.** Absent. A selection
+    that starts on a wide character's trailing spacer, or ends on its
+    leading cell, grows to the whole cell, and a search match does the
+    same. Upstream already paints a `WideChar`. This is the highlight,
+    not that paint. Test: `TestWideCharSelectionCoversFullCells`.
+    Sending it removes the wide-cell hunk of `plugins/terminal/paint.go`.
+    `v.top` (item 10) is the other hunk.
+
+17. **Syntax palette by the background's lightness.** Absent.
+    `DefaultTheme` picks the light or dark token colors from
+    `isDark(t.Background)`, not from `Theme.Dark`. A dark appearance
+    with a light editor background then uses the light palette.
+    Compatibility: that combination changes colors, which is the fix.
+    Test: `TestDefaultThemeBackground`. `ui/editor/theme.go` was not
+    touched upstream in this range.
+
+18. **`Theme.Button`, `Theme.Select`, `Theme.Segmented`,
+    `Theme.Checkbox`, `Theme.Radio`, and `MenuStyle.Text` /
+    `TextMuted`.** Absent, same shape as item 5. A theme-wide hook,
+    zero parts keep the current look. A select's trigger uses the
+    button base once, then `Theme.Select`, so `Theme.Button` does not
+    also run. Tests: `TestButtonStyleAppliesOnlyToStandaloneButtons`,
+    `TestSegmentedStyleCallsTrackAndSegment`,
+    `TestCheckboxStyleCallsBoxAndMark`,
+    `TestRadioStyleCallsDotAndMark`. Sending them removes the
+    `ui/widgets.go` merge (baseline alignment landed in the same
+    functions this time).
+
+19. **Tooltip fade, `TooltipWarm`, and submenu hover intent.** The fade
+    and the aim are absent. A tip fades in over 140ms and out over
+    60ms, and a move to the next tip during the warm window does not
+    fade out and back in. A pointer moving toward an open submenu keeps
+    that submenu instead of highlighting the rows it crosses. Tests:
+    `TestTooltipFade`, `TestPopoverMenuAimsAtSubmenu`,
+    `TestPopoverMenuAimsAtSubmenuOnTheLeft`. The fork's default
+    `tooltipDelay` is 500ms. Upstream's is 600ms, which its comment
+    calls Base UI's. Send the fade, `TooltipWarm`, and the aim with
+    the 600ms default. Keep 500ms in the fork unless upstream wants
+    that default.
+
+20. **Retry a SHA256SUMS upload that loses a race.** Absent.
+    `publish.go` retries when `gh release upload` reports the file
+    already exists and the upload includes `SHA256SUMS`, after merging
+    the copy the other build left. Test:
+    `TestPublishGitHubChecksumsUploadRace`. Low compatibility risk.
+    `cmd/mygo/publish.go` was not in this conflict set. Worth sending
+    because two platform jobs publish one release.
 
 ### Keep in the fork
 
@@ -647,5 +899,16 @@ commented on egoist/mygo.
 - **Clipping a transparent Windows 10 frame.** Already
   [#2176](https://github.com/egoist/mygo/pull/2176). This sync kept
   `roundFrame`. It does not round X11.
+- **A titled macOS window's corners.** Already
+  [#2261](https://github.com/egoist/mygo/pull/2261). This sync kept that
+  comment and the AppKit path. It does not round X11.
+- **A theme cursor color keeping its alpha.** Already
+  [#2481](https://github.com/egoist/mygo/pull/2481). This sync took it
+  in `cursorRect`. The wide-cell highlight (item 16) is separate.
+- **Group painters linked once.** Already
+  [#2477](https://github.com/egoist/mygo/pull/2477). This sync loads
+  `groupFuncs` and still excludes SystemGlass.
+- **Download progress.** [egoist/mygo#2150](https://github.com/egoist/mygo/pull/2150)
+  is `Download.OnProgress`. It does not report OSC 9;4.
 - Renaming or deleting the remaining wrappers to match upstream. That
   would break gorex (`SetDrawMenus`, `LinkPath`, `SystemGlass`).
