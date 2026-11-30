@@ -250,6 +250,10 @@ type view struct {
 	// does not open.
 	opening     string
 	openingPath bool
+	// menuLink is the link under the pointer when the context menu opened,
+	// and menuLinkPath whether it is a file path.
+	menuLink     string
+	menuLinkPath bool
 	// copying is the selection a release ended with Options.CopyOnSelect,
 	// and rightClick what a secondary click does, done once t.mu is
 	// released, as opening is.
@@ -588,7 +592,12 @@ func (v *view) menu(m *ui.Menu) {
 		text, selected = t.term.SelectionText()
 		alt = t.term.AltScreen()
 	}
+	menuLink, menuLinkPath := v.menuLink, v.menuLinkPath
+	onMenu := t.opts.OnContextMenu
 	t.mu.Unlock()
+	if onMenu != nil {
+		onMenu(m, ContextMenuInfo{Link: menuLink, LinkPath: menuLinkPath})
+	}
 	tx := l10n.In(v.lang)
 	if v.menuItem(m, tx.Copy(), ActionCopy).Disabled(!selected || text == "").Chosen() {
 		v.services.WriteClipboard(text)
@@ -1199,9 +1208,14 @@ func (v *view) pointerEvent(ev ui.InputEvent) bool {
 			v.rightClick = t.opts.RightClick
 			return true
 		}
-		if ev.Button != 0 {
+		if ev.Button == 1 {
+			v.menuLink, v.menuLinkPath, _ = v.linkAt(col, row)
 			return false // the context menu
 		}
+		if ev.Button != 0 {
+			return false
+		}
+		v.menuLink, v.menuLinkPath = "", false
 		if ev.Mods&ui.Alt != 0 && v.clickToMove(col, row) {
 			return true
 		}
