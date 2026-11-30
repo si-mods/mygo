@@ -19,7 +19,7 @@ egoist/mygo, and both default branches are still `main`.
 | Compare `origin/main...upstream/main` before the merge | 71 fork-only, 224 upstream-only |
 | Upstream range | `a0eaaaaf..59401127` |
 | Merge commit | `1f8930f5` |
-| Pull request | `sync-upstream-20261130`, opened into `main` |
+| Pull request | [#55](https://github.com/si-mods/mygo/pull/55) (`sync-upstream-20261130`) |
 
 Upstream in that range is unreleased (latest tag is still v0.10.0). It
 includes a window placed at `WindowOptions.Position` even at 0, 0
