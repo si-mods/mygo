@@ -1611,3 +1611,162 @@ func TestRichTextKeyboardSelectionForgetsColumn(t *testing.T) {
 		t.Fatalf("Down after the keyboard put the caret at 12 = (%d, %d), want (19, 19)", a, c)
 	}
 }
+
+// Redo puts the caret where a paste or typing over a selection left it,
+// as undo puts back the selection it replaced.
+func TestRichTextRedoPutsCaretAfterReplacedSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		a, z int
+		act  func(tt *ui.Tester)
+	}{
+		{"paste over a forward selection", 2, 8, func(tt *ui.Tester) {
+			tt.SetClipboardData(clipboardData(NewText("X")))
+			tt.Key(ui.Cmd, ui.KeyV)
+		}},
+		{"paste over a backward selection", 8, 2, func(tt *ui.Tester) {
+			tt.SetClipboardData(clipboardData(NewText("X")))
+			tt.Key(ui.Cmd, ui.KeyV)
+		}},
+		{"plain paste over a selection", 2, 8, func(tt *ui.Tester) {
+			tt.SetClipboard("XY")
+			tt.Key(ui.Cmd, ui.KeyV)
+		}},
+		{"typing over a selection", 2, 8, func(tt *ui.Tester) { tt.Type("X") }},
+	} {
+		doc := NewDocument(NewText("hello world"))
+		tt, _ := richTester(t, doc)
+		doc.SetSelection(tc.a, tc.z)
+		tt.Frame()
+		tc.act(tt)
+		wantA, wantZ := doc.Selection()
+		tt.Key(ui.Cmd, ui.KeyZ)
+		if a, z := doc.Selection(); a != tc.a || z != tc.z {
+			t.Errorf("%s: undo selected %d,%d, want %d,%d", tc.name, a, z, tc.a, tc.z)
+		}
+		tt.Key(ui.Cmd|ui.Shift, ui.KeyZ)
+		if a, z := doc.Selection(); a != wantA || z != wantZ {
+			t.Errorf("%s: redo selected %d,%d, want %d,%d as the edit left", tc.name, a, z, wantA, wantZ)
+		}
+	}
+}
+
+// A paste is a step of undo of its own, even of one character right after
+// typing, as NSTextView's: typing before it and after it stay apart.
+func TestRichTextPasteIsItsOwnUndoStep(t *testing.T) {
+	doc := NewDocument(Text{})
+	tt, _ := richTester(t, doc)
+	typeRunes(tt, "ab")
+	tt.SetClipboard("x")
+	tt.Key(ui.Cmd, ui.KeyV)
+	tt.Type("c")
+	for _, want := range []string{"abx", "ab", ""} {
+		tt.Key(ui.Cmd, ui.KeyZ)
+		if got := doc.Text().String(); got != want {
+			t.Fatalf("undo made %q, want %q", got, want)
+		}
+	}
+}
+
+// A rich format with no text in it, as the HTML some apps copy beside
+// their plain text, gives way to the next format, not to an empty paste
+// that deletes the selection.
+func TestRichTextPasteSkipsEmptyFormats(t *testing.T) {
+	for _, f := range []struct {
+		format transfer.Format
+		data   string
+	}{
+		{transfer.HTML, "<meta charset='utf-8'><!--StartFragment--><!--EndFragment-->"},
+		{transfer.HTML, "<div></div>"},
+		{RTF, `{\rtf1\ansi }`},
+		{transfer.Markdown, "\n"},
+	} {
+		doc := NewDocument(NewText("hello"))
+		tt, _ := richTester(t, doc)
+		doc.SetSelection(1, 4)
+		tt.Frame()
+		tt.SetClipboardData(transfer.New(transfer.NewItem(
+			transfer.Bytes(f.format, []byte(f.data)),
+			transfer.Bytes(transfer.Text, []byte("xyz")),
+		)))
+		tt.Key(ui.Cmd, ui.KeyV)
+		if got := doc.Text().String(); got != "hxyzo" {
+			t.Errorf("pasted %s %q: made %q, want %q from the plain text", f.format, f.data, got, "hxyzo")
+		}
+	}
+}
+
+// Up and Down after a rich paste go from the caret's column after it, as
+// after a plain one, not from a column they remembered before it.
+func TestRichTextPasteForgetsColumn(t *testing.T) {
+	for _, rich := range []bool{false, true} {
+		doc := NewDocument(NewText("aaaaaaaaaa\nbb\naaaaaaaaaa"))
+		tt, _ := richTester(t, doc)
+		doc.SetSelection(10, 10)
+		tt.Frame()
+		tt.Key(0, ui.KeyDown) // the end of "bb", remembering column 10
+		if rich {
+			tt.SetClipboardData(clipboardData(NewText("X")))
+		} else {
+			tt.SetClipboard("X")
+		}
+		tt.Key(ui.Cmd, ui.KeyV)
+		tt.Key(0, ui.KeyDown)
+		if a, _ := doc.Selection(); a != 18 {
+			t.Errorf("rich %v: Down after the paste went to %d, want 18, column 3 of the last line", rich, a)
+		}
+	}
+}
+
+// NoMarker leaves the markers it names unpainted, the task's box here,
+// and paints the others: the bullet's. It is asked about lists alone.
+func TestNoMarker(t *testing.T) {
+	doc := NewDocument(TextOf(
+		Paragraph{Style: ParagraphStyle{List: Tasks}, Runs: []Run{{Text: "a"}}},
+		Paragraph{Style: ParagraphStyle{List: Bullets}, Runs: []Run{{Text: "b"}}},
+		Paragraph{Runs: []Run{{Text: "c"}}},
+	))
+	var asked []int
+	noBox := false
+	tt := ui.NewTester(func(c *ui.Context) {
+		opts := EditorOptions{}
+		if noBox {
+			opts.NoMarker = func(p int, style ParagraphStyle) bool {
+				asked = append(asked, p)
+				return style.List == Tasks
+			}
+		}
+		Editor(c, doc, opts).Fill()
+	}, 300, 200)
+	tt.Frame()
+	boxes := doc.VisibleParagraphs()
+	if len(boxes) < 2 {
+		t.Fatalf("paragraphs in view: %d", len(boxes))
+	}
+	img := tt.Image()
+	s := img.Bounds().Dx() / 300
+	// a paragraph's lines, its marker the only thing that changes there
+	marks := func(b ParagraphBox) []byte {
+		var px []byte
+		for y := int(b.Top) * s; y < int(b.Top+b.Height)*s; y++ {
+			for x := 0; x < img.Bounds().Dx(); x++ {
+				c := img.RGBAAt(x, y)
+				px = append(px, c.R, c.G, c.B)
+			}
+		}
+		return px
+	}
+	box, bullet := marks(boxes[0]), marks(boxes[1])
+	noBox = true
+	tt.Frame()
+	img = tt.Image()
+	if bytes.Equal(marks(boxes[0]), box) {
+		t.Fatal("the task's box is painted")
+	}
+	if !bytes.Equal(marks(boxes[1]), bullet) {
+		t.Fatal("the bullet is not painted as it was")
+	}
+	if !slices.Contains(asked, 0) || !slices.Contains(asked, 1) || slices.Contains(asked, 2) {
+		t.Fatalf("NoMarker asked about %v", asked)
+	}
+}
