@@ -128,3 +128,55 @@ func TestCommandClickDirs(t *testing.T) {
 		})
 	}
 }
+
+func TestOnContextMenuLink(t *testing.T) {
+	loadLib(t)
+	var chosen string
+	var seen []ContextMenuInfo
+	term, err := New(Options{
+		Conn: newPipe(),
+		OnContextMenu: func(m *ui.Menu, info ContextMenuInfo) {
+			seen = append(seen, info)
+			if info.Link != "" && !info.LinkPath {
+				if m.Item("Open in Browser").Chosen() {
+					chosen = info.Link
+				}
+				m.Separator()
+			}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	row := "plain https://example.com/docs end"
+	term.Feed([]byte(row))
+	tt := ui.NewTester(func(c *ui.Context) {
+		View(c, term).Fill().AutoFocus()
+	}, 600, 200)
+	tt.Frame()
+
+	// Right-click on the URL shows the custom item and invokes it on choice.
+	urlCol := strings.Index(row, "example.com")
+	ux, uy := cellCenter(term, urlCol, 0)
+	tt.RightClickAt(ux, uy)
+	if menu := tt.Menu(); !slices.Contains(menu, "Open in Browser") {
+		t.Fatalf("menu over URL = %q, want Open in Browser", menu)
+	}
+	if err := tt.ChooseMenuItem("Open in Browser"); err != nil {
+		t.Fatal(err)
+	}
+	if chosen != "https://example.com/docs" {
+		t.Fatalf("chosen = %q, want https://example.com/docs", chosen)
+	}
+
+	// Right-click on plain text clears the previous link and omits the item.
+	px, py := cellCenter(term, 1, 0)
+	tt.RightClickAt(px, py)
+	if menu := tt.Menu(); slices.Contains(menu, "Open in Browser") {
+		t.Fatalf("menu over plain text = %q, must not have Open in Browser", menu)
+	}
+	if len(seen) == 0 || seen[len(seen)-1].Link != "" {
+		t.Fatalf("last ContextMenuInfo = %+v, want empty Link", seen[len(seen)-1])
+	}
+}

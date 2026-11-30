@@ -268,6 +268,10 @@ type Options struct {
 	// that checks the disk does so on another goroutine and answers from
 	// what it found, asking for a frame when it finds more.
 	LinkPath func(path string) bool
+	// OnContextMenu extends the terminal's context menu on the main thread
+	// before its built-in Copy, Paste, Select All and Clear items. info
+	// describes the link, if any, under the pointer when the menu opened.
+	OnContextMenu func(m *ui.Menu, info ContextMenuInfo)
 	// OnPaste sees a paste of the clipboard (ActionPaste's keys, a Paste
 	// menu item, a secondary click with RightClickPaste) before the
 	// program gets it, on the main thread, with every format the
@@ -423,6 +427,18 @@ const (
 	// clipboard.
 	CopyOnSelectClipboard
 )
+
+// ContextMenuInfo describes what was under the pointer when the terminal's
+// context menu opened.
+type ContextMenuInfo struct {
+	// Link is the hyperlink (OSC 8), URL, or (with Options.OpenLink) file
+	// path under the pointer when the menu opened, or "" over none or when
+	// opened from the keyboard.
+	Link string
+	// LinkPath reports whether Link is a file path printed as text rather
+	// than a URL or OSC 8 hyperlink.
+	LinkPath bool
+}
 
 // RightClickAction is what a secondary click does (Options.RightClick), as
 // Ghostty's right-click-action.
