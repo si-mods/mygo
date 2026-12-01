@@ -1077,7 +1077,7 @@ func (w *window) frameCalcSize(wp, lp uintptr) uintptr {
 		// A rectangle on no monitor keeps the whole window as its client
 		// area, as winit and tao do.
 		if mon, _, _ := procMonitorFromRect.Call(uintptr(unsafe.Pointer(&params.Rgrc[0])), monitorDefaultToNull); mon != 0 {
-			params.Rgrc[0] = monitorWorkArea(mon)
+			params.Rgrc[0] = maximizedClientRect(params.Rgrc[0], monitorWorkArea(mon))
 		}
 		return 0
 	}
@@ -1095,6 +1095,24 @@ func (w *window) frameCalcSize(wp, lp uintptr) uintptr {
 		}
 	}
 	return 0
+}
+
+// maximizedClientRect returns the client rectangle of a maximized window
+// whose proposed window rectangle is r on a monitor with work area work.
+// A maximized window overhangs the work area by its invisible borders, so
+// intersecting r with work trims those borders without expanding the client
+// area past a window capped by MaxWidth or MaxHeight.
+func maximizedClientRect(r, work rect) rect {
+	fit := rect{
+		Left:   max(r.Left, work.Left),
+		Top:    max(r.Top, work.Top),
+		Right:  min(r.Right, work.Right),
+		Bottom: min(r.Bottom, work.Bottom),
+	}
+	if fit.Right > fit.Left && fit.Bottom > fit.Top {
+		return fit
+	}
+	return work
 }
 
 // frameBorder returns how many pixels of the left, right and bottom
