@@ -50,11 +50,11 @@ mygo.NewWindow(mygo.WindowOptions{Title: "Inspector", Content: ui.View(app.view)
 | `HideWindowButtons` | 让隐藏式标题栏的窗口按钮不显示，并保留其可调整大小的上边缘、阴影和圆角：页面绘制自己的按钮，并调用 `Minimize`、`Maximize`、`Unmaximize` 和 `Close` |
 | `Transparent`, `Vibrancy` | 透明窗口，以及透明页面或[原生 UI](ui/windows.md) 背后的材质（macOS、Windows 11 22H2）：`VibrancyGlass` 和 `VibrancyGlassClear` 是 macOS 26 的 Liquid Glass。在 Windows 上，原生 UI 的透明窗口在未绘制任何内容的地方会透出背后的内容，而带材质的窗口没有菜单栏：Alt 和 F10 会以弹出菜单打开它的菜单 |
 | `VibrancyTint` | 为 Liquid Glass 着色，使用 CSS 语法，如 `"rgba(0, 122, 255, 0.3)"` 或 `"light-dark(...)"`；其他材质和平台会忽略它（macOS 26）。`SetVibrancyTint` 之后可以更改它 |
-| `CornerRadius` | 给无边框窗口加圆角：在 macOS 上，其内容和材质会被裁切到这些圆角；Windows 11 则会给它加上自己的圆角 |
+| `CornerRadius` | 给无边框窗口加圆角：在 macOS 上，其内容和材质会被裁切到这些圆角；Windows 11 则会给它加上自己的圆角。Windows 10 和 Linux 的窗口保持直角，`Transparent` 的无边框窗口由原生 UI 自己把每帧裁切到这个半径；在 Linux 上，隐藏标题栏的 `Transparent` 窗口也是如此 |
 | `BackgroundColor` | 在页面绘制之前填充窗口，使用 CSS 语法，如 `"#1e1e1e"`，或 `"light-dark(#f5f5f7, #1e1e1e)"` 以跟随外观 |
 | `Opacity` | 0 到 1 之间 |
 | `IgnoreMouseEvents` | 创建窗口时就让鼠标穿透到它背后的内容，如同之后调用 `SetIgnoreMouseEvents(true)`（见[点击穿透窗口](#点击穿透窗口)） |
-| `DisableResize`, `DisableMove`, `DisableMinimize`, `DisableMaximize`, `DisableClose`, `DisableFullScreen`, `DisableShadow` | 去掉相应能力。在 Wayland 下的 Linux 上，`DisableShadow` 让无边框窗口或隐藏式标题栏去掉 GTK 在它们周围绘制的阴影和边框 |
+| `DisableResize`, `DisableMove`, `DisableMinimize`, `DisableMaximize`, `DisableClose`, `DisableFullScreen`, `DisableShadow` | 去掉相应能力。在 Wayland 下的 Linux 上，`DisableShadow` 让无边框窗口或隐藏式标题栏去掉 GTK 在它们周围绘制的阴影和边框。在 Windows 上，同时设置 `DisableShadow` 和 `DisableResize`、且没有 `CornerRadius` 的无边框窗口不显示任何系统的东西：它可以是任意大小，小于 Windows 给带标题栏的窗口保留的 136×39 像素，面板也保持直角 |
 | `AlwaysOnTop` | 让窗口保持在其他窗口之上；在 Wayland 下仅限不在任务栏中的无边框窗口，见[点击穿透窗口](#点击穿透窗口) |
 | `SkipTaskbar` | 让窗口不出现在任务栏中（Linux、Windows） |
 | `AutoHideMenuBar` | 只在键盘焦点进入菜单栏时（按 Alt 或 F10）显示菜单栏（Linux、Windows），见[菜单栏](menus.md#菜单栏) |
@@ -421,7 +421,7 @@ mygo.App.WhenReady(func() {
 
 | | macOS | Linux | Windows |
 |---|---|---|---|
-| 窗口 | 一个带不激活样式的 `NSPanel`，从不是主窗口 | 一个工具窗口（`_NET_WM_WINDOW_TYPE_UTILITY`），保持在上面，不出现在任务栏和分页器中；Wayland 下是覆盖层的绘制表面（gtk-layer-shell） | 一个置顶的工具窗口（`WS_EX_TOOLWINDOW`），由一个隐藏窗口拥有，因此从不会有任务栏按钮，带 Windows 11 的圆角 |
+| 窗口 | 一个带不激活样式的 `NSPanel`，从不是主窗口 | 一个工具窗口（`_NET_WM_WINDOW_TYPE_UTILITY`），保持在上面，不出现在任务栏和分页器中；Wayland 下是覆盖层的绘制表面（gtk-layer-shell） | 一个置顶的工具窗口（`WS_EX_TOOLWINDOW`），由一个隐藏窗口拥有，因此从不会有任务栏按钮，带 Windows 11 的圆角，同时设置 `DisableShadow` 和 `DisableResize` 的无边框面板除外 |
 | 工作区 | 每个 Space，作为全屏辅助窗口（`CanJoinAllSpaces`、`FullScreenAuxiliary`），不在 Mission Control 和窗口循环中 | 每个工作区（粘性） | 它显示所在的虚拟桌面 |
 | 键盘 | 键窗口，应用保持非活动 | 活动窗口；在层 shell 的绘制表面上，显示期间独占 | 前台窗口，全局快捷键的按键让它取得 |
 
@@ -830,6 +830,21 @@ win.Page().OnDownloadDone(func(d *mygo.Download) {
 	}
 })
 ```
+
+`mygo.ControlDownload` 返回事件所宣布的那次下载的控制，就像 WebView2 的 `DownloadStarting` 和 Electron 的 `will-download` 交出它们的下载对象一样：`OnProgress` 报告已收到的字节数和服务器声明的总数（未知时为 0），`Pause`、`Resume` 和 `Cancel` 控制下载。在 `OnWillDownload` 监听器中调用它，监听器可以把控制留到以后使用：
+
+```go
+win.Page().OnWillDownload(func(e *mygo.DownloadEvent) {
+	c := mygo.ControlDownload(e)
+	c.OnProgress(func(received, total int64) {
+		updateBar(received, total)
+	})
+	pauseButton.OnClick(func() { c.Pause() })
+	cancelButton.OnClick(c.Cancel)
+})
+```
+
+控制是一个函数而不是 `DownloadEvent` 的方法，这样从不控制下载的应用不会链接它们的代码。应用自己协议的下载由 MyGo 自己提供，在各平台都能暂停和恢复；引擎的下载只有 Windows 能暂停和恢复：macOS 的 WKWebView 和 Linux 的 WebKitGTK 只能取消，在那里 `Pause` 返回 `ErrUnsupported`。控制在下载开始运行后才起作用：在监听器中调用 `Pause`、`Resume` 和 `Cancel` 不起作用（在那里要取消下载，请阻止该事件），下载结束后也不起作用，而 `OnProgress` 可以在监听器中调用。`OnDownloadDone` 仍然报告下载如何结束：被取消的下载以包装了 `mygo.ErrDownloadCanceled` 的错误结束，应用可以借此区分取消和失败。失败的下载结束时会设置 `Err`。
 
 ### 权限
 
