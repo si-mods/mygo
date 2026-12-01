@@ -1024,7 +1024,9 @@ what only it does well: the views, the web view and its delegates, the
 keyboard, accessibility, the system's dialogs and Swift-only or Java-only
 APIs. Phones' build modes need cgo to link (`c-archive` linked into the
 Swift host by swiftc, `c-shared` loaded by the Kotlin one), the only cgo of
-MyGo, in `glue_ios.go` and `glue_android.go` (with `jni_android.c`); the
+MyGo, in `glue_ios.go` and `glue_android.go` (with `jni_android.c`, which
+keeps the `JavaVM*` and a global reference to the application's `Context`
+that `mygo.JavaVM` and `mygo.AndroidContext` hand to apps' C); the
 rest of the backend builds anywhere, and its tests run on desktops with a
 fake host. Desktop files of `darwin` and `linux` exclude `ios` and
 `android`, which their constraints otherwise include.
@@ -1542,8 +1544,8 @@ permissions (through `isTrusted`), new windows and the browser, downloads,
 and main-frame navigations the page starts to another origin than its
 committed page's (`Window.origin`). `serveScheme` puts the asking page in
 the request's context, under the keys of `CallerWindow` and `CallerPage`,
-so a scheme's handler knows which page sent a request: that's the channel
-of untrusted pages to the app.
+so a scheme's handler knows which page sent a request (`downloadScheme`
+does for a download): that's the channel of untrusted pages to the app.
 
 The message handler is reachable from every frame, while trust is decided
 by the main frame's URL, so an iframe of another origin must not be able to
@@ -2171,7 +2173,11 @@ as in Tauri:
   `windowStates.cleared`, after which windows capture nothing for the rest
   of the run, so the quit's saves (as windows close, and in `finish`
   before `OnQuit`) cannot bring the states back. A saved window that would not show on any
-  display keeps its size and is centered. On Windows, where a window's
+  display keeps its size and is centered; one that would is fitted to the
+  work area of the display with the most of it (`platform.FitWindow`, as
+  AppKit constrains frames): no larger, its top edge inside, so that the
+  title bar is not under the menu bar when that display is smaller than
+  the one it was saved on. On Windows, where a window's
   position in DIPs changes with the displays' scales (`dipSpace`), and
   earlier versions' could not tell displays of different scales apart,
   the state also keeps the window's
@@ -2819,6 +2825,12 @@ type, before an entry is enrolled, so an ignored directory is never opened;
 the directories it ignored are kept per listed directory, so that the
 notices of a `Subtree` target about what is in them are dropped.
 
+A watch that polls (`Poll`, or `PollInterval` where `NewFileWatch`
+returns `ErrUnsupported`) is given `pollFileWatch`, which takes every target
+and says nothing, and its goroutine calls `lookAll` every `PollInterval`,
+as after an overflow: the scan finds what changed against its snapshot.
+`HintsOnly` has no snapshot, so it never polls.
+
 `HintsOnly` swaps the scan for `fileWatchHints` (`watch_hints.go`), behind
 the same `fileWatchLooker` the watch's goroutine drives: no snapshot, only
 the directories it enrolls. A notice naming an entry hints at the
@@ -3293,6 +3305,9 @@ either.
   map as WAI-ARIA's Core Accessibility API Mappings do: `RoleRegion` is
   one only with a name (a group without), `AXLandmarkRegion`, ATK's
   landmark with `xml-roles:region`, and UIA's custom LandmarkType;
+  `RoleForm` is one only with a name likewise (a group without),
+  `AXGroup` with `AXLandmarkForm`, ATK's landmark with
+  `xml-roles:form`, and UIA's Group with the form LandmarkType;
   `RoleSearch` is `AXGroup` with `AXLandmarkSearch`, ATK's landmark
   with `xml-roles:search`, and UIA's Group with the search LandmarkType;
   `RoleMain`, `RoleBanner`, `RoleContentInfo` and `RoleComplementary`
@@ -3447,7 +3462,9 @@ either.
   fractional and content-sized tracks, with the items' percentages of
   their grid areas, as auto while the tracks are sized), laying out again
   only what changed since the last frame (see below); commits the boxes to the elements'
-  states with the hit list in paint order, the focus order and the labels;
+  states with the hit list in paint order, the focus order and the labels,
+  and whether their text was cut, or text inside them (`state.truncated`,
+  which `Truncated` reads as `Bounds` reads the box);
   paints a `scene.Scene`; and presents it. The pointer finds what it is
   over in the hit list, last first (`appendHitChain`, `contains`): an
   element whose visible part, clipped as commit found it (`state.vx`..),
@@ -4270,8 +4287,10 @@ either.
   on Windows, DWM's `AccentColor`, `SPI_GETCLIENTAREAANIMATION`,
   `SPI_GETHIGHCONTRAST` and Accessibility's `TextScaleFactor`, with
   `WM_SETTINGCHANGE`; on Linux, GTK's `gtk-enable-animations` and the
-  settings portal's accent, contrast and GNOME's text scaling factor
-  (`ReadAll`, `SettingChanged`). What the pointing devices can do
+  settings portal's reduced motion (or GNOME's `enable-animations`, for
+  KDE's Instant animation speed, which GTK's setting does not follow),
+  accent, contrast and GNOME's text scaling factor (`ReadAll`,
+  `SettingChanged`). What the pointing devices can do
   (`Pointer`, `AnyPointer`, `NoHover`, `NoAnyHover`, Media Queries 4's
   interaction features), whose zero is a mouse's, as macOS's always is,
   comes from the media queries in browsers; on Linux from the sources of
@@ -4456,7 +4475,18 @@ either.
   O(log n) whatever the estimate. The area scrolls as a scroll container,
   its offset the state's (`flagScrollY`, the content as high as its
   paragraphs), kept by the anchor as heights above the view are measured;
-  an edit, a move of the caret or a press reveals the caret once.
+  an edit, a move of the caret or a press reveals the caret once. With
+  `NoWrap`, which sets `flagScrollX` on an area, its paragraphs break only
+  at newlines and it scrolls sideways too, by the editor's `scrollX`, as a
+  single-line input does: the x in the layouts at the view's left, which a
+  line aligned to the right and longer than the view goes left of. Each
+  paragraph laid out keeps how far its lines reach left and right (`ext`),
+  the content as wide as the farthest, found again only when the farthest
+  shrinks (`extents`); the state's offset counts from the content's left,
+  or its right right to left, as a scroll container's, so that the wheel,
+  Shift and the wheel, the scroll bar and `ScrollState` move it. Hits,
+  painting, the input method's caret and `IndexForPoint` take `scrollX`
+  off, and a drag held past a side asks for frames, selecting on.
 - **Editing layers.** `ui/editor.go` holds the widget's editing state;
   `editor_history.go` owns delta undo, `editor_selection.go` the visual
   range set and caret affinity, `editor_navigation.go` keys and pointer
@@ -6325,6 +6355,11 @@ either.
   (`runtime.AddCleanup`). `System.Reuse` keeps its engine, fonts and
   layouts, and starts its language and atlases anew. At most GOMAXPROCS
   wait idle; `BenchmarkTesterFirstFrame` measures a Tester's first frame.
+  A system `New` made that is no longer idle nor any Tester's becomes
+  unreachable, and its engine closes (`engineCloser`, run by a cleanup),
+  releasing what it holds of the system's text stack: on Linux a Pango
+  font map and the thread fontconfig starts for it, which a test binary
+  of hundreds of Testers otherwise kept (#1902).
   `BenchmarkFrame` in `ui` measures a frame of a large window on the CPU,
   and `BenchmarkListScroll` the frames scrolling a list of a million rows;
   `BenchmarkDiff*` the frames of a window as godiff's, two lists of texts
@@ -6511,7 +6546,8 @@ make it work, and phones a fourth:
   `swift build` (debug for the host, or release for the target's
   architectures, both at once for universal), copies the dylib and the
   frameworks its package brings into `Contents/Frameworks`, which
-  `codesign --deep` signs, and merges the modules' `Info.plist` and
+  `codesign --deep` signs with the app, or `appCodesigning` one by one
+  in an app with extensions, and merges the modules' `Info.plist` and
   `Entitlements.plist` (`mergePlist`) under the app's own keys, which
   settle the modules' conflicts. A module's language for a platform is
   `moduleLang` (`native_module.go`): Swift on macOS when it has `swift/`,
@@ -6758,7 +6794,15 @@ make it work, and phones a fourth:
   an `Assets.car`, as it is or compiled from an Icon Composer `.icon` by
   `xcrun actool`), signed with
   `macos.signingIdentity` (hardened runtime and timestamp for real
-  identities, ad hoc by default); `darwin/universal` combines both
+  identities, ad hoc by default). The prebuilt app extensions of
+  `macos.extensions` go in `Contents/PlugIns` (`macos_extensions.go`)
+  once their identifiers start with the app's, and keep the entitlements
+  they were signed with, as macOS loads them only in the App Sandbox: in
+  an app with extensions, `appCodesigning` signs each item of
+  `Contents/Frameworks` and `Contents/PlugIns` with `--deep` and
+  `--preserve-metadata=entitlements`, then the app without `--deep`,
+  which would give them the app's entitlements. `mygo dev` leaves them
+  out (`devConfig`). `darwin/universal` combines both
   architectures with a pure-Go fat-binary writer. Linux gets a `.desktop`
   entry and icon. The production flag makes `IsDev` false, which disables
   the web inspector by default.
@@ -6865,7 +6909,9 @@ make it work, and phones a fourth:
   `%LOCALAPPDATA%\Programs\<name>` (`windows.installDirName` names the
   folder otherwise), where the updater can write and where the installers
   of later versions install too (`InstallDirRegKey` reads the uninstall
-  entry's `InstallLocation`), a Start menu shortcut, a desktop shortcut
+  entry's `InstallLocation`), in a folder of the app's own where the
+  folder chosen holds other files (`nsisOwnFolder`), as the uninstaller
+  removes the whole folder, a Start menu shortcut, a desktop shortcut
   that the finish page's second check box (MUI's "show readme" one)
   creates, and an uninstaller registered
   under `HKCU\…\Uninstall\<identifier>`; `/S /D=<dir>` installs
@@ -6879,8 +6925,19 @@ make it work, and phones a fourth:
   languages (`nsisHooks`); its `customInit`, `customInstall` and
   `customUnInstall` macros, each inserted only under `!ifmacrodef`, run
   in `.onInit`, at the end of the install section and in the uninstall
-  section before `RMDir /r "$INSTDIR"`, as electron-builder's do; without
-  it the script is unchanged.
+  section before `RMDir /r "$INSTDIR"`, as electron-builder's do. The
+  uninstaller's pages must be declared before the include, which follows
+  the languages, so the script declares `UninstPage custom un.mygoPage
+  un.mygoPageLeave` and the confirm page's `MUI_PAGE_CUSTOMFUNCTION_SHOW`
+  and `_LEAVE` (`un.mygoConfirmShow`, `un.mygoConfirmLeave`) there, and
+  defines those functions after the include: they insert
+  `customUnPage`, `customUnPageLeave`, `customUnConfirmShow` and
+  `customUnConfirmLeave` under `!ifmacrodef`, and `un.mygoPage` aborts,
+  skipping its page, without `customUnPage`. Without
+  `windows.installerInclude` the script is unchanged. The uninstaller
+  also deletes the user's `App.SetOpenAtLogin` value, named by the
+  identifier, from `HKCU\…\CurrentVersion\Run` and
+  `…\Explorer\StartupApproved\Run` (`nsisLoginEntry`).
   `makensis` comes from an installation of NSIS or, on Windows, where NSIS
   is rarely installed, from the official zip of the release that
   `Release` in `internal/nsis` pins, which the CLI downloads once, checks
@@ -7397,7 +7454,7 @@ which npm allows only for packages that exist: the first release uses an
 | vibrancy | all materials, behind pages and native UI; Liquid Glass (`NSGlassEffectView`) from macOS 26, the popover and HUD materials before, with a `tintColor` and the native UI's `Glass{Native}` placed over web views; frameless windows cut to `CornerRadius`; `SetActiveAppearance` through AppKit's private `_setForceMainAppearance:` | ignored | Windows 11 22H2 Mica, Acrylic, Tabbed, behind pages and native UI, in windows created with a material, which have no menu bar; Liquid Glass as Acrylic; frameless windows given a `CornerRadius` rounded by DWM |
 | rounded corners (`CornerRadius`) | frameless windows: their content and material cut to them | X11: undecorated windows (frameless or with a hidden title bar) not transparent. Native UI made while a compositor runs (`gdk_screen_is_composited`): an RGBA visual, and the content's frames cut to them by a rounded clip around the root (`platform.CornerSurface`), antialiased by the renderers. Otherwise, a page, or no compositor (the visual stays as made; an RGBA window whose compositor goes, `composited-changed`, until it comes back): the X window's bounding shape (SHAPE, `gdk_window_shape_combine_region`) a rectangle without them, on whole pixels. Square while maximized, tiled or in full screen. Wayland: none | frameless windows: Windows 11's own rounded corners, whatever the radius |
 | active windows | the core's state, from key windows; materials follow AppKit's (`NSVisualEffectStateFollowsWindowActiveState`), but panels', flyouts' and kept ones' (`NSVisualEffectStateActive`) | the core's state, from GDK's focus; GTK's own title bar goes `:backdrop` as a focusable flyout takes the keyboard | the core's state, from `WM_ACTIVATE`; DWM's Mica and Acrylic follow the frame, kept active while the window's focusable flyout is (`WM_NCACTIVATE`) |
-| accent color and accessibility preferences | `NSColor.controlAccentColor` (10.14+), `accessibilityDisplayShouldReduceMotion` (10.12+), `accessibilityDisplayShouldReduceTransparency` and `accessibilityDisplayShouldIncreaseContrast` (10.10+), with `NSSystemColorsDidChangeNotification` and `NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification`; no text scale | GTK's `gtk-enable-animations` and theme name, and the settings portal's accent, contrast and GNOME's `text-scaling-factor` (`ReadAll`, `SettingChanged`); no reduced transparency; the pointing devices from the default seat's, as they come and go | DWM's `AccentColor`, `SPI_GETCLIENTAREAANIMATION`, Personalize's `EnableTransparency`, `SPI_GETHIGHCONTRAST` and Accessibility's `TextScaleFactor`, with `WM_SETTINGCHANGE`; the pointing devices from `SM_MOUSEPRESENT`, `SM_DIGITIZER` and tablet mode, not followed as they are plugged in |
+| accent color and accessibility preferences | `NSColor.controlAccentColor` (10.14+), `accessibilityDisplayShouldReduceMotion` (10.12+), `accessibilityDisplayShouldReduceTransparency` and `accessibilityDisplayShouldIncreaseContrast` (10.10+), with `NSSystemColorsDidChangeNotification` and `NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification`; no text scale | GTK's `gtk-enable-animations` and theme name, and the settings portal's `reduced-motion`, accent, contrast and GNOME's `enable-animations` and `text-scaling-factor` (`ReadAll`, `SettingChanged`); no reduced transparency; the pointing devices from the default seat's, as they come and go | DWM's `AccentColor`, `SPI_GETCLIENTAREAANIMATION`, Personalize's `EnableTransparency`, `SPI_GETHIGHCONTRAST` and Accessibility's `TextScaleFactor`, with `WM_SETTINGCHANGE`; the pointing devices from `SM_MOUSEPRESENT`, `SM_DIGITIZER` and tablet mode, not followed as they are plugged in |
 | preferred languages | the global `AppleLanguages` (`CFPreferencesCopyValue`), not the app's | `LANGUAGE`, then `LC_ALL`, `LC_MESSAGES`, `LANG`; read when asked, no changes reported | `GetUserPreferredUILanguages`, `WM_SETTINGCHANGE` "intl" |
 | regional formats | `autoupdatingCurrentLocale`, its calendar's first weekday, the hour of the skeleton "j"; `NSCurrentLocaleDidChangeNotification` and System Settings' distributed notifications | glibc's `nl_langinfo_l` of `LC_TIME` (`_NL_TIME_FIRST_WEEKDAY`, `T_FMT`), else by region | `GetLocaleInfoEx` of the user's default: `LOCALE_IFIRSTDAYOFWEEK`, `LOCALE_STIMEFORMAT` |
 | the app's language kept | `AppleLanguages` of the app's defaults | the file `locale` in PathUserData | the file `locale` in PathUserData, and the process's preferred UI languages |
@@ -7413,7 +7470,7 @@ which npm allows only for packages that exist: the first release uses an
 | file icons | `NSWorkspace iconForFile:` drawn into an sRGB `NSBitmapImageRep` at the size | GIO's `standard::icon`, or a desktop entry's `GAppInfo` icon, through `gtk_icon_theme_lookup_by_gicon` | `IShellItemImageFactory::GetImage` (`SIIGBF_ICONONLY`), a DIB with straight alpha |
 | icons of file types (`TypeIcon`) | `UTType typeWithFilenameExtension:` → `NSWorkspace iconForContentType:` (`iconForFileType:` before macOS 11), drawn as file icons | `g_content_type_guess` of a name with the extension → `g_content_type_get_icon`, through the icon theme | the image factory of a simple ID list (`SHSimpleIDListFromPath`), which needs no file, as file icons |
 | installed apps | `.app` bundles of the Applications folders, `NSFileManager displayNameAtPath:` and `NSBundle`, off the main thread; launched with `openURL:` | `g_app_info_get_all` filtered by `g_app_info_should_show`; launched with `g_app_info_launch` and GDK's launch context | `FOLDERID_AppsFolder` enumerated in an STA of its own; launched with `ShellExecute` of `shell:AppsFolder\<ID>` |
-| badge count | Dock tile label | Unity launcher API count | not shown |
+| badge count | Dock tile label | Unity launcher API count | each window's button's overlay icon (`ITaskbarList3::SetOverlayIcon`, again on `TaskbarButtonCreated` and `WM_DPICHANGED`): the text, a count past 99 as 99+, in white semibold Segoe UI on a red disc drawn with GDI, a small icon at the window's DPI; the whole text is its description |
 | skip taskbar | ignored | skip-taskbar hint | `ITaskbarList::DeleteTab` (the window style is untouched) |
 | FlashFrame | informational Dock bounce | urgency hint | `FlashWindowEx` until focused |
 | visible on all workspaces | `NSWindowCollectionBehaviorCanJoinAllSpaces` | `gtk_window_stick` | ignored |
@@ -7443,6 +7500,7 @@ which npm allows only for packages that exist: the first release uses an
 | swipes and pinches (`SwipeNavigation`, `PinchZoom`) | `allowsBackForwardNavigationGestures` and `allowsMagnification` of the `WKWebView`, both off unless asked for | `WebKitSettings:enable-back-forward-navigation-gestures`; WebKitGTK has no setting for pinches, so the web view's `GtkGestureZoom`, which it keeps in its data as `wk-view-zoom-gesture` (2.38+), is given `GTK_PHASE_NONE` unless `PinchZoom`: it then sees neither a touchpad's pinch nor a touchscreen's | `ICoreWebView2Settings6`'s `IsSwipeNavigationEnabled` and `ICoreWebView2Settings5`'s `IsPinchZoomEnabled`, both on in WebView2 and put to the options' values in `setUp`, before the first navigation |
 | the user's zoom (`ZoomControl`) | none in `WKWebView` | none in WebKitGTK | `ICoreWebView2Settings`'s `IsZoomControlEnabled` (Ctrl+wheel, and Ctrl+Plus and Ctrl+Minus with the browser's keys), on in WebView2 and put to the option's value in `setUp`; the controller's `ZoomFactorChanged` keeps `zoom` (on ARM64 the CSS zoom over the controller's, `userZoom`) and calls `WindowHandler.ZoomChanged` when it is not `SetZoom`'s |
 | the browser's keys (reload, print, find, zoom) | none | none | WebView2's (F5, Ctrl+R, Ctrl+P, Ctrl+F, Ctrl+Plus, ...) only with the inspector (`ICoreWebView2Settings3`'s `AreBrowserAcceleratorKeysEnabled`); `AcceleratorKeyPressed` still gives the menus every key |
+| a page's form history | none | none | `ICoreWebView2Settings4`'s `IsGeneralAutofillEnabled` off in `setUp`, before the first navigation; the value is the profile's, so every web view of a session shares it; a runtime without Settings4 (before 1.0.902.49) keeps WebView2's own, which is on. Password autosave stays at WebView2's default, off |
 | file associations | `CFBundleDocumentTypes`; files arrive with `application:openURLs:` | desktop entry `MimeType` (`%U`), a shared-mime-info package in the .deb and .rpm for types the app defines (`x-`) | ProgIDs and `OpenWithProgids` written by the installer |
 | document windows | `representedURL` (proxy icon, Command-click folder menu) and `setDocumentEdited:` (the dot), then the traffic lights are laid out again | the core puts `*` before the title | the core puts `*` before the title |
 | replacing a document's file | `-[NSFileManager replaceItemAtURL:withItemAtURL:…]` (permissions, dates, extended attributes, ACLs, identity) | rename after `chmod` and `lchown` to the target's | `ReplaceFileW`, retried on sharing violations; when it stops halfway, having removed the target, the replacement is renamed into place |

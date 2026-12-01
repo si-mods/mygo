@@ -230,13 +230,20 @@ func (up *Update) Install(ctx context.Context, progress func(downloaded, total i
 	if err := installUpdate(ctx, get, up.manifest, up.key, up.current, target, progress); err != nil {
 		return fmt.Errorf("mygo: installing the update: %w", err)
 	}
-	if runtime.GOOS == "linux" {
+	switch runtime.GOOS {
+	case "linux":
 		if err := makeExecutable(startExe); err != nil {
 			return fmt.Errorf("mygo: installing the update: %w", err)
 		}
 		// install.sh registered the desktop entry of the version it installed.
 		if err := update.RefreshDesktopEntry(target, filepath.Base(startExe)); err != nil {
 			log.Printf("mygo: registering the desktop entry of the update: %v", err)
+		}
+	case "windows":
+		// The installer registered the version it installed in Settings > Apps.
+		info, _ := packageInfo()
+		if err := update.RefreshUninstallEntry(target, info.Identifier, up.Version); err != nil {
+			log.Printf("mygo: registering the version of the update in Settings > Apps: %v", err)
 		}
 	}
 	return nil
@@ -685,15 +692,44 @@ func openBundle(args []string) bool {
 }
 
 // cleanUpdateLeftovers removes what an update could not remove while the
-// previous version ran (Windows keeps running executables).
+// previous version ran (Windows keeps running executables). Only a build
+// with updates can own such entries — they are made by swapFiles during an
+// update — so a build without updates touches nothing: matching names
+// beside its executable belong to whoever made them. Even then only the
+// names swapFiles gives are removed, and not those of this process, which
+// may be updating.
 func cleanUpdateLeftovers() {
+	if packageUpdateFeed == "" || packageUpdateKey == "" {
+		return
+	}
 	if runtime.GOOS == "darwin" || startExe == "" {
 		return
 	}
 	olds, _ := filepath.Glob(filepath.Join(filepath.Dir(startExe), ".*.old-*"))
 	for _, p := range olds {
-		_ = os.RemoveAll(p)
+		if isUpdateLeftover(filepath.Base(p), os.Getpid()) {
+			_ = os.RemoveAll(p)
+		}
 	}
+}
+
+// isUpdateLeftover reports whether name is one that swapFiles gives an
+// entry it moves aside, .<name>.old-<pid>, of a process other than pid.
+func isUpdateLeftover(name string, pid int) bool {
+	i := strings.LastIndex(name, ".old-")
+	if i < 2 || name[0] != '.' {
+		return false
+	}
+	digits := name[i+len(".old-"):]
+	if digits == "" || len(digits) > 10 {
+		return false
+	}
+	for _, c := range digits {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return digits != strconv.Itoa(pid)
 }
 
 // httpGet fetches a URL over HTTPS (or plain HTTP from the loopback
@@ -735,7 +771,7 @@ func httpGet(ctx context.Context, rawURL string) (io.ReadCloser, error) {
 		switch {
 		case err != nil:
 			cancel()
-			if ctx.Err() != nil || try >= len(httpRetries) {
+			if ctx.Err() != nil || try >= len(httpRetries) || errors.Is(err, errRedirect) {
 				return nil, err
 			}
 		case resp.StatusCode == http.StatusOK:
@@ -784,8 +820,27 @@ func httpClient() *http.Client {
 func newHTTPClient() *http.Client {
 	transport := netproxy.Transport().Clone()
 	transport.ResponseHeaderTimeout = httpHeaderTimeout
-	return &http.Client{Transport: transport}
+	return &http.Client{Transport: transport, CheckRedirect: checkRedirect}
 }
+
+// checkRedirect follows a redirect of an update's request only to HTTPS,
+// as httpGet asks of the address it starts from: a feed or an archive
+// served over HTTPS that redirects to plain HTTP would otherwise be read
+// from anyone on the way. A test's server on the loopback may redirect over
+// HTTP, as it may serve over it.
+func checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return fmt.Errorf("%w: stopped after 10", errRedirect)
+	}
+	if req.URL.Scheme != "https" && !(req.URL.Scheme == "http" && isLoopback(req.URL.Hostname())) {
+		return fmt.Errorf("%w to %s: updates need HTTPS", errRedirect, req.URL.Redacted())
+	}
+	return nil
+}
+
+// errRedirect is the error of a redirect checkRedirect refuses, which
+// httpGet does not try again: the server would only redirect again.
+var errRedirect = errors.New("refusing the redirect")
 
 // stalledBody cancels the request of a body that stops arriving, and says
 // so instead of the canceled request it would otherwise be read as.

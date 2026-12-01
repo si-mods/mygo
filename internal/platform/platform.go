@@ -488,7 +488,8 @@ type WindowOptions struct {
 	// content and material are cut to them (macOS), the system rounds
 	// it with its own corners (Windows 11), or its native UI's frames or
 	// its X window are cut to them (Linux X11, a window with a hidden
-	// title bar too; see CornerSurface).
+	// title bar too; see CornerSurface). On macOS a titled window's
+	// corners are drawn by the system at it.
 	CornerRadius int
 	Opacity      float64
 	Parent       Window
@@ -1417,7 +1418,8 @@ type Preferences struct {
 	// has none.
 	Accent Color
 	// ReduceMotion asks for less motion: macOS's Reduce Motion, Windows's
-	// animation effects and GNOME's animations turned off.
+	// animation effects, GNOME's animations turned off and KDE's Instant
+	// animation speed.
 	ReduceMotion bool
 	// ReduceTransparency asks for opaque surfaces in place of translucent
 	// ones: macOS's Reduce Transparency, Windows's transparency effects
@@ -1726,6 +1728,7 @@ type Tab struct {
 type TabBar interface {
 	Select(i int)
 	SetBadge(i int, badge string)
+	SetTitle(i int, title string)
 	Close()
 }
 
