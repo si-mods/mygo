@@ -31,3 +31,27 @@ func TestWorkAreaMaximized(t *testing.T) {
 		}
 	}
 }
+
+// TestMaximizedClientRect checks that WM_NCCALCSIZE trims the invisible
+// overhanging borders of a maximized window to the monitor's work area
+// without expanding the client area past a window capped by MaxWidth or
+// MaxHeight.
+func TestMaximizedClientRect(t *testing.T) {
+	work := rect{0, 0, 1920, 1032}
+	for _, c := range []struct {
+		name    string
+		r, work rect
+		want    rect
+	}{
+		{"full work area with borders", rect{-8, -8, 1928, 1040}, work, work},
+		{"capped by MaxWidth", rect{-8, -8, 992, 1040}, work, rect{0, 0, 992, 1032}},
+		{"capped by MaxHeight", rect{-8, -8, 1928, 592}, work, rect{0, 0, 1920, 592}},
+		{"capped by both MaxWidth and MaxHeight", rect{-8, -8, 992, 592}, work, rect{0, 0, 992, 592}},
+		{"secondary monitor capped by MaxWidth", rect{1912, -8, 2912, 1040}, rect{1920, 0, 3840, 1032}, rect{1920, 0, 2912, 1032}},
+		{"disjoint falls back to work area", rect{0, 1032, 1920, 1080}, work, work},
+	} {
+		if got := maximizedClientRect(c.r, c.work); got != c.want {
+			t.Errorf("%s: maximizedClientRect(%+v, %+v) = %+v; want %+v", c.name, c.r, c.work, got, c.want)
+		}
+	}
+}
