@@ -295,3 +295,52 @@ func TestWideCharSelectionCoversFullCells(t *testing.T) {
 		}
 	}
 }
+
+func TestSelectionDedentIndentedBlock(t *testing.T) {
+	loadLib(t)
+	term, err := New(Options{Conn: newPipe(), CopyOnSelect: CopyOnSelectClipboard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	term.Feed([]byte(
+		"  1. Run this command:\r\n" +
+			"     cmd one\r\n" +
+			"     cmd two\r\n" +
+			"       indented\r\n" +
+			"\r\n" +
+			"     cmd three\r\n",
+	))
+	tt := ui.NewTester(func(c *ui.Context) { View(c, term).Fill().AutoFocus() }, 400, 200)
+
+	// Forward drag from col 5 ("cmd one") to end of row 5 ("cmd three").
+	x0, y0 := cellCenter(term, 5, 1)
+	x1, y1 := cellCenter(term, 13, 5)
+	tt.Press(x0-2, y0)
+	tt.Move(x1+2, y1)
+	tt.Release(x1+2, y1)
+	want := "cmd one\ncmd two\n  indented\n\ncmd three"
+	if got := tt.Clipboard(); got != want {
+		t.Errorf("forward drag copied %q, want %q", got, want)
+	}
+
+	// Reverse drag from end of row 5 up to col 5 on row 1 gives the same result.
+	tt.SetClipboard("")
+	tt.Press(x1+2, y1)
+	tt.Move(x0-2, y0)
+	tt.Release(x0-2, y0)
+	if got := tt.Clipboard(); got != want {
+		t.Errorf("reverse drag copied %q, want %q", got, want)
+	}
+
+	// Drag starting at col 0 keeps the original indentation intact.
+	tt.SetClipboard("")
+	x0, y0 = cellCenter(term, 0, 1)
+	x1, y1 = cellCenter(term, 11, 2)
+	tt.Press(x0-2, y0)
+	tt.Move(x1+2, y1)
+	tt.Release(x1+2, y1)
+	if got, want := tt.Clipboard(), "     cmd one\n     cmd two"; got != want {
+		t.Errorf("col-0 drag copied %q, want %q", got, want)
+	}
+}

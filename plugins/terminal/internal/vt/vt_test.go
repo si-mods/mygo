@@ -954,3 +954,25 @@ func TestImage(t *testing.T) {
 		t.Errorf("placement = %+v", p)
 	}
 }
+
+func TestDedentSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		text     string
+		startCol int
+		want     string
+	}{
+		{"single line", "hello", 5, "hello"},
+		{"start col zero", "     a\n     b", 0, "     a\n     b"},
+		{"matching indent", "a\n     b\n     c", 5, "a\nb\nc"},
+		{"preserves relative indent", "def f():\n      return 1", 4, "def f():\n  return 1"},
+		{"skips blank lines", "a\n    b\n\n    c", 4, "a\nb\n\nc"},
+		{"partial common indent", "a\n  b\n    c", 5, "a\nb\n  c"},
+		{"no common indent", "world\nsecond", 6, "world\nsecond"},
+		{"only blank tail", "a\n\n", 4, "a\n\n"},
+	} {
+		if got := dedentSelection(tc.text, tc.startCol); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
