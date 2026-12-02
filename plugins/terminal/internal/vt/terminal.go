@@ -567,7 +567,10 @@ func (t *Terminal) SelectAll() (Selection, bool) {
 }
 
 // SelectionText returns the text of the selection, with soft-wrapped lines
-// joined and trailing spaces trimmed, as Ghostty copies it.
+// joined and trailing spaces trimmed, as Ghostty copies it. When a multi-line
+// linear selection starts past column 0, common leading spaces on subsequent
+// lines (up to the start column) are stripped so indented TUI blocks copy
+// without extra margin spaces while keeping relative indentation.
 func (t *Terminal) SelectionText() (string, bool) {
 	var s Selection
 	if t.get(dataSelection, unsafe.Pointer(&s)) != nil {
@@ -578,7 +581,59 @@ func (t *Terminal) SelectionText() (string, bool) {
 		return formatterSet(f, formatterOptUnwrap, unsafe.Pointer(&unwrap)) &&
 			formatterSet(f, formatterOptSelection, unsafe.Pointer(&s))
 	})
-	return string(b), ok
+	if !ok {
+		return "", false
+	}
+	return dedentSelection(string(b), t.selectionStartCol(&s)), true
+}
+
+func (t *Terminal) selectionStartCol(s *Selection) int {
+	if s.rectangle {
+		return 0
+	}
+	sx, sy, ok1 := t.pointOf(&s.start, pointScreen)
+	ex, ey, ok2 := t.pointOf(&s.end, pointScreen)
+	if !ok1 || !ok2 || sy == ey {
+		return 0
+	}
+	if sy < ey {
+		return sx
+	}
+	return ex
+}
+
+func dedentSelection(text string, startCol int) string {
+	if startCol <= 0 || !strings.Contains(text, "\n") {
+		return text
+	}
+	lines := strings.Split(text, "\n")
+	minIndent := startCol
+	hasNonEmpty := false
+	for _, line := range lines[1:] {
+		if line == "" {
+			continue
+		}
+		hasNonEmpty = true
+		n := 0
+		for n < len(line) && n < minIndent && line[n] == ' ' {
+			n++
+		}
+		if n < minIndent {
+			minIndent = n
+			if minIndent == 0 {
+				return text
+			}
+		}
+	}
+	if !hasNonEmpty || minIndent == 0 {
+		return text
+	}
+	for i := 1; i < len(lines); i++ {
+		if len(lines[i]) >= minIndent {
+			lines[i] = lines[i][minIndent:]
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // Text returns the text of the screen and its scrollback, with
