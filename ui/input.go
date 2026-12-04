@@ -402,20 +402,41 @@ func (e *engine) event(ev platform.SurfaceEvent) bool {
 	switch ev.Kind {
 	case platform.PointerMove:
 		e.pointerMoved(Point{float32(ev.X), float32(ev.Y)}, Modifiers(ev.Mods))
+		if !ev.Touch {
+			e.pointerWatched()
+		}
 	case platform.PointerLeave:
 		e.pointerIn = false
 		e.setHover(0)
+		if !ev.Touch {
+			e.pointerWatched()
+		}
 	case platform.PointerDown:
+		if !ev.Touch && ev.Button >= 0 && ev.Button < 32 {
+			e.pointerButtons |= 1 << uint(ev.Button)
+		}
 		e.pointerDown(Point{float32(ev.X), float32(ev.Y)}, ev.Button, ev.Clicks, Modifiers(ev.Mods))
+		if !ev.Touch {
+			e.pointerWatched()
+		}
 	case platform.PointerUp:
+		if !ev.Touch && ev.Button >= 0 && ev.Button < 32 {
+			e.pointerButtons &^= 1 << uint(ev.Button)
+		}
 		e.pointerUp(Point{float32(ev.X), float32(ev.Y)}, ev.Button, ev.Canceled, Modifiers(ev.Mods))
 		if ev.Touch {
 			// A finger has no hover: nothing stays under it as it lifts.
 			e.pointerIn = false
 			e.setHover(0)
+		} else {
+			e.pointerWatched()
 		}
 	case platform.PointerCancel:
+		e.pointerButtons = 0
 		e.endPress()
+		if !ev.Touch {
+			e.pointerWatched()
+		}
 	case platform.PointerScroll:
 		e.setMods(Modifiers(ev.Mods))
 		e.wheel = ScrollEvent{X: float32(ev.X), Y: float32(ev.Y), DX: float32(ev.DX), DY: float32(ev.DY),
