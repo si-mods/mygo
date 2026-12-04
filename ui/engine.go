@@ -221,10 +221,14 @@ type engine struct {
 	wakeFocus func(old, id nodeID)
 	// focusVisible says the focus came from the keyboard.
 	focusVisible bool
-	pointer      Point
-	pointerIn    bool
-	mods         Modifiers
-	cursor       style.CursorShape
+	pointer           Point
+	pointerIn         bool
+	pointerButtons    uint32
+	pointerWatch      map[nodeID]pointerWatcher
+	pointerWatchFrom  time.Time
+	pointerWatchTimer func()
+	mods              Modifiers
+	cursor            style.CursorShape
 	// keyTypes says the key down being handled was taken by an element
 	// taking text itself, and types still (key).
 	keyTypes bool
