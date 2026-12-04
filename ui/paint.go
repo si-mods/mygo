@@ -621,6 +621,9 @@ func (p *Painter) paintSelf(id nodeID, x, y float32, childPrev, start [3]int32, 
 	}
 	box := Rect{x, y, n.w, n.h}
 	p.id = id
+	if e.pointerWatch != nil && !p.copying {
+		delete(e.pointerWatch, id)
+	}
 	xe := e.ext[id]
 	if xe != nil && xe.theme != nil {
 		// A Themed's: it and what is inside it paint in its theme.
