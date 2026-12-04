@@ -215,6 +215,12 @@ type Options struct {
 	OnExit   func(code int)
 	OnBell   func()
 	OnNotify func(title, body string)
+	// OnProgress runs on a goroutine of the terminal when a program
+	// reports its progress (OSC 9;4), as Ghostty's progress bar: state is
+	// 0 when the program removes it, 1 for progress, 2 for an error, 3 for
+	// progress of no known amount and 4 paused; percent is 0 to 100, or -1
+	// when the report gives none. A full reset removes it.
+	OnProgress func(state, percent int)
 	// OnPasteStatus tells how a paste goes that a program reads itself
 	// (mode 5522, see PasteData), on a goroutine of the terminal: offered,
 	// then sending as the program reads, then sent; or not taken when the
@@ -259,6 +265,21 @@ type Options struct {
 	// or a URL it leaves, or every one when it is nil, opens with the
 	// system (Context.OpenURL), and a path it leaves does nothing.
 	OpenLink func(link string) bool
+	// LinkPath decides, with OpenLink, whether a file path printed as
+	// text is a link, as printed, a :line:col suffix included: an app can
+	// take only the paths it finds, so that prose such as and/or or w/ is
+	// none. Without it every path is a link but a directory, one that ends
+	// in a slash (docs/, ~/), which a word before a slash in prose prints
+	// the same. It runs with the terminal locked, on every frame the
+	// pointer is over the path with Command held, so it answers at once,
+	// touching no disk, and calls none of the terminal's methods: an app
+	// that checks the disk does so on another goroutine and answers from
+	// what it found, asking for a frame when it finds more.
+	LinkPath func(path string) bool
+	// OnContextMenu extends the terminal's context menu on the main thread
+	// before its built-in Copy, Paste, Select All and Clear items. info
+	// describes the link, if any, under the pointer when the menu opened.
+	OnContextMenu func(m *ui.Menu, info ContextMenuInfo)
 	// OnPaste sees a paste of the clipboard (ActionPaste's keys, a Paste
 	// menu item, a secondary click with RightClickPaste) before the
 	// program gets it, on the main thread, with every format the
@@ -415,6 +436,18 @@ const (
 	CopyOnSelectClipboard
 )
 
+// ContextMenuInfo describes what was under the pointer when the terminal's
+// context menu opened.
+type ContextMenuInfo struct {
+	// Link is the hyperlink (OSC 8), URL, or (with Options.OpenLink) file
+	// path under the pointer when the menu opened, or "" over none or when
+	// opened from the keyboard.
+	Link string
+	// LinkPath reports whether Link is a file path printed as text rather
+	// than a URL or OSC 8 hyperlink.
+	LinkPath bool
+}
+
 // RightClickAction is what a secondary click does (Options.RightClick), as
 // Ghostty's right-click-action.
 type RightClickAction int
@@ -568,6 +601,12 @@ type Terminal struct {
 	// set, 0 for the font's.
 	binds    []Keybind
 	fontSize float32
+	// keys and mouse encode what a client sends a terminal no view shows
+	// (EncodeKey, EncodeMouse), with the program's modes; pressed says
+	// whether a button is held, for motion reports.
+	keys         *vt.KeyEncoder
+	mouse        *vt.MouseEncoder
+	mousePressed bool
 	// src is the program's pseudo-terminal, or Conn: nil until the
 	// program starts, from launch, its options.
 	src    io.ReadWriteCloser
@@ -617,6 +656,8 @@ type events struct {
 	title  bool
 	bells  int
 	notify [][2]string
+	// progress is the last progress report, nil for none.
+	progress *[2]int
 }
 
 // New makes a terminal running opts.Command, or connected to opts.Conn.
@@ -631,58 +672,11 @@ func New(opts Options) (*Terminal, error) {
 	t.binds = keybinds(&opts)
 	t.size = gridSize{80, 24, 8, 16}
 	var err error
-	t.term, err = vt.NewTerminal(80, 24, vt.Effects{
-		WritePTY: func(p []byte) {
-			if !t.replying {
-				t.in.push(append([]byte(nil), p...))
-				return
-			}
-			t.replying = false
-			t.sendReply(p)
-		},
-		Bell:         func() { t.events.bells++ },
-		TitleChanged: func() { t.events.title = true },
-		RenderHold:   t.renderHold,
-		Clipboard: func(text string, primary bool) bool {
-			if primary || t.opts.NoClipboardWrite {
-				return false
-			}
-			t.clipOut = queue(t.clipOut, text)
-			for _, m := range t.mirrors {
-				m.clipOut = queue(m.clipOut, text)
-			}
-			t.redraw()
-			return true
-		},
-		ClipboardRead: t.clipboardRead,
-		Size:          func() (int, int, int, int) { return t.size.cols, t.size.rows, t.size.cellW, t.size.cellH },
-		Dark:          func() bool { return t.curTheme == nil || t.curTheme.dark() },
-		Notify: func(title, body string) {
-			t.events.notify = append(t.events.notify, [2]string{title, body})
-		},
-	})
+	t.term, err = vt.NewTerminal(80, 24, t.effects())
 	if err != nil {
 		return nil, err
 	}
-	t.term.SetTerminfoName("xterm-256color")
-	switch {
-	case opts.ImageLimit == 0:
-		t.term.SetImageLimit(320 << 20)
-	case opts.ImageLimit > 0:
-		t.term.SetImageLimit(uint64(opts.ImageLimit))
-	}
-	// Grapheme clusters take the cells of their width, as in Ghostty:
-	// emoji with modifiers and joined emoji take two.
-	t.term.SetModeDefault(vt.ModeGraphemes, true)
-	switch {
-	case opts.Scrollback < 0:
-		t.term.SetScrollback(0)
-	case opts.Scrollback > 0:
-		t.term.SetScrollback(opts.Scrollback)
-	default:
-		t.term.SetScrollback(10 << 20)
-	}
-	t.term.SetDefaultCursor(vtCursor(opts.Cursor), !opts.NoBlink)
+	t.configure()
 	if t.rs, err = vt.NewRenderState(); err != nil {
 		t.term.Free()
 		return nil, err
@@ -723,11 +717,6 @@ func New(opts Options) (*Terminal, error) {
 		// Other shells may not redraw their prompts: theirs stay.
 		t.opts.ShellIntegration = false
 	}
-	if runtime.GOOS == "windows" {
-		// ConPTY keeps a screen of its own, which a resize pulling rows
-		// back from the scrollback would disagree with.
-		t.term.SetResizePullBack(false)
-	}
 	// The program starts once a view knows the size of the screen, so
 	// that it draws its first screen at that size; a terminal no view
 	// shows starts after half a second, at 80×24.
@@ -741,6 +730,73 @@ func New(opts Options) (*Terminal, error) {
 	})
 	t.mu.Unlock()
 	return t, nil
+}
+
+// effects are what the emulator asks of the terminal while it processes
+// output.
+func (t *Terminal) effects() vt.Effects {
+	return vt.Effects{
+		WritePTY: func(p []byte) {
+			if !t.replying {
+				t.in.push(append([]byte(nil), p...))
+				return
+			}
+			t.replying = false
+			t.sendReply(p)
+		},
+		Bell:         func() { t.events.bells++ },
+		TitleChanged: func() { t.events.title = true },
+		RenderHold:   t.renderHold,
+		Clipboard: func(text string, primary bool) bool {
+			if primary || t.opts.NoClipboardWrite {
+				return false
+			}
+			t.clipOut = queue(t.clipOut, text)
+			for _, m := range t.mirrors {
+				m.clipOut = queue(m.clipOut, text)
+			}
+			t.redraw()
+			return true
+		},
+		ClipboardRead: t.clipboardRead,
+		Size:          func() (int, int, int, int) { return t.size.cols, t.size.rows, t.size.cellW, t.size.cellH },
+		Dark:          func() bool { return t.curTheme == nil || t.curTheme.dark() },
+		Notify: func(title, body string) {
+			t.events.notify = append(t.events.notify, [2]string{title, body})
+		},
+		Progress: func(state, percent int) { t.events.progress = &[2]int{state, percent} },
+	}
+}
+
+// configure applies the terminal's settings to its emulator, a new one or
+// one restored from a snapshot. The caller holds t.mu, or is New, before
+// any goroutine runs.
+func (t *Terminal) configure() {
+	o := &t.opts
+	t.term.SetTerminfoName("xterm-256color")
+	switch {
+	case o.ImageLimit == 0:
+		t.term.SetImageLimit(320 << 20)
+	case o.ImageLimit > 0:
+		t.term.SetImageLimit(uint64(o.ImageLimit))
+	}
+	// Grapheme clusters take the cells of their width, as in Ghostty:
+	// emoji with modifiers and joined emoji take two.
+	t.term.SetModeDefault(vt.ModeGraphemes, true)
+	switch {
+	case o.Scrollback < 0:
+		t.term.SetScrollback(0)
+	case o.Scrollback > 0:
+		t.term.SetScrollback(o.Scrollback)
+	default:
+		t.term.SetScrollback(10 << 20)
+	}
+	t.term.SetDefaultCursor(vtCursor(o.Cursor), !o.NoBlink)
+	if runtime.GOOS == "windows" {
+		// ConPTY keeps a screen of its own, which a resize pulling rows
+		// back from the scrollback would disagree with.
+		t.term.SetResizePullBack(false)
+	}
 }
 
 // run reads the output and writes the input of the program, or Conn.
@@ -924,6 +980,9 @@ func (t *Terminal) fire(ev events, title string) {
 		if o.OnNotify != nil {
 			o.OnNotify(n[0], n[1])
 		}
+	}
+	if p := ev.progress; p != nil && o.OnProgress != nil {
+		o.OnProgress(p[0], p[1])
 	}
 }
 
@@ -1240,6 +1299,14 @@ func (t *Terminal) Close() error {
 	t.mu.Lock()
 	t.rmu.Lock()
 	t.endSearch()
+	if t.keys != nil {
+		t.keys.Free()
+		t.keys = nil
+	}
+	if t.mouse != nil {
+		t.mouse.Free()
+		t.mouse = nil
+	}
 	t.term.Free()
 	t.term = nil
 	t.rs.Free()
