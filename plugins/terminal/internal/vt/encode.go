@@ -92,14 +92,115 @@ const (
 	KeyArrowUp
 )
 
-// KeyEscape and the function keys follow the 41 keys of the numpad.
+// KeyNumLock and the 40 keys of the numpad follow the arrow keys.
+const (
+	KeyNumLock Key = KeyArrowUp + 1 + iota
+	KeyNumpad0
+	KeyNumpad1
+	KeyNumpad2
+	KeyNumpad3
+	KeyNumpad4
+	KeyNumpad5
+	KeyNumpad6
+	KeyNumpad7
+	KeyNumpad8
+	KeyNumpad9
+	KeyNumpadAdd
+	KeyNumpadBackspace
+	KeyNumpadClear
+	KeyNumpadClearEntry
+	KeyNumpadComma
+	KeyNumpadDecimal
+	KeyNumpadDivide
+	KeyNumpadEnter
+	KeyNumpadEqual
+	KeyNumpadMemoryAdd
+	KeyNumpadMemoryClear
+	KeyNumpadMemoryRecall
+	KeyNumpadMemoryStore
+	KeyNumpadMemorySubtract
+	KeyNumpadMultiply
+	KeyNumpadParenLeft
+	KeyNumpadParenRight
+	KeyNumpadSubtract
+	KeyNumpadSeparator
+	KeyNumpadUp
+	KeyNumpadDown
+	KeyNumpadRight
+	KeyNumpadLeft
+	KeyNumpadBegin
+	KeyNumpadHome
+	KeyNumpadEnd
+	KeyNumpadInsert
+	KeyNumpadDelete
+	KeyNumpadPageUp
+	KeyNumpadPageDown
+)
+
+// KeyEscape and the function, media and legacy keys follow the 41 keys of
+// the numpad.
 const (
 	KeyEscape Key = KeyArrowUp + 1 + 41 + iota
 	KeyF1
+	KeyF2
+	KeyF3
+	KeyF4
+	KeyF5
+	KeyF6
+	KeyF7
+	KeyF8
+	KeyF9
+	KeyF10
+	KeyF11
+	KeyF12
+	KeyF13
+	KeyF14
+	KeyF15
+	KeyF16
+	KeyF17
+	KeyF18
+	KeyF19
+	KeyF20
+	KeyF21
+	KeyF22
+	KeyF23
+	KeyF24
+	KeyF25
+	KeyFn
+	KeyFnLock
+	KeyPrintScreen
+	KeyScrollLock
+	KeyPause
+	KeyBrowserBack
+	KeyBrowserFavorites
+	KeyBrowserForward
+	KeyBrowserHome
+	KeyBrowserRefresh
+	KeyBrowserSearch
+	KeyBrowserStop
+	KeyEject
+	KeyLaunchApp1
+	KeyLaunchApp2
+	KeyLaunchMail
+	KeyMediaPlayPause
+	KeyMediaSelect
+	KeyMediaStop
+	KeyMediaTrackNext
+	KeyMediaTrackPrevious
+	KeyPower
+	KeySleep
+	KeyAudioVolumeDown
+	KeyAudioVolumeMute
+	KeyAudioVolumeUp
+	KeyWakeUp
+	KeyCopy
+	KeyCut
+	KeyPaste
 )
 
 // Mods are modifier keys (GhosttyMods): Shift, Ctrl, Alt and Super, the
-// same bits as MyGo's.
+// same bits as MyGo's, Caps Lock and Num Lock, and the right-hand side of
+// each of the first four, which is only meaningful with its modifier.
 type Mods uint16
 
 const (
@@ -107,6 +208,12 @@ const (
 	ModCtrl
 	ModAlt
 	ModSuper
+	ModCapsLock
+	ModNumLock
+	ModShiftRight
+	ModCtrlRight
+	ModAltRight
+	ModSuperRight
 )
 
 // KeyAction is what happened to a key.
@@ -165,11 +272,17 @@ func (e *KeyEncoder) Free() {
 	*e = KeyEncoder{}
 }
 
+// Key encoder options (GhosttyKeyEncoderOption).
+const (
+	keyOptKittyFlags       = 6
+	keyOptMacOSOptionAsAlt = 7
+)
+
 // Sync takes the terminal's modes, and whether Option is Alt on macOS.
 func (e *KeyEncoder) Sync(t *Terminal, optionAsAlt bool) {
-	call(fnKeyEncoderSetoptFromTerminal, e.h, t.h)
+	call(fnKeyEncoderSetFromTerminal, e.h, t.h)
 	v := int32(b2u(optionAsAlt))
-	call(fnKeyEncoderSetopt, e.h, 6, uintptr(unsafe.Pointer(&v)))
+	call(fnKeyEncoderSet, e.h, keyOptMacOSOptionAsAlt, uintptr(unsafe.Pointer(&v)))
 }
 
 // Encode returns the bytes the program reads for k, valid until the next
@@ -187,22 +300,20 @@ func (e *KeyEncoder) Encode(k KeyEvent) []byte {
 	text := []byte(k.Text)
 	if len(text) > 0 {
 		pin.Pin(&text[0])
-		call(fnKeyEventSetUTF8, e.ev, uintptr(unsafe.Pointer(&text[0])), uintptr(len(text)))
-	} else {
-		call(fnKeyEventSetUTF8, e.ev, 0, 0)
 	}
+	keyEventSetUTF8(e.ev, cBytes(text))
 	var n uintptr
 	r := call(fnKeyEncoderEncode, e.h, e.ev, uintptr(unsafe.Pointer(&e.buf[0])), uintptr(len(e.buf)), uintptr(unsafe.Pointer(&n)))
 	if Result(int32(r)) == OutOfSpace && n > 0 {
 		big := make([]byte, n)
 		r = call(fnKeyEncoderEncode, e.h, e.ev, uintptr(unsafe.Pointer(&big[0])), n, uintptr(unsafe.Pointer(&n)))
-		call(fnKeyEventSetUTF8, e.ev, 0, 0)
+		keyEventSetUTF8(e.ev, cString{})
 		if !ok(r) {
 			return nil
 		}
 		return big[:n]
 	}
-	call(fnKeyEventSetUTF8, e.ev, 0, 0)
+	keyEventSetUTF8(e.ev, cString{})
 	if !ok(r) || n == 0 {
 		return nil
 	}
@@ -250,9 +361,16 @@ func NewMouseEncoder() (*MouseEncoder, error) {
 	}
 	// Motion is reported once per cell, as xterm does.
 	v := true
-	call(fnMouseEncoderSetopt, m.h, 4, uintptr(unsafe.Pointer(&v)))
+	call(fnMouseEncoderSet, m.h, mouseOptTrackLastCell, uintptr(unsafe.Pointer(&v)))
 	return m, nil
 }
+
+// Mouse encoder options (GhosttyMouseEncoderOption).
+const (
+	mouseOptSize             = 3
+	mouseOptAnyButtonPressed = 4
+	mouseOptTrackLastCell    = 5
+)
 
 // Free frees the encoder.
 func (m *MouseEncoder) Free() {
@@ -268,14 +386,14 @@ func (m *MouseEncoder) Free() {
 // Sync takes the terminal's mouse modes, the geometry of the screen in
 // pixels, and whether a button is held.
 func (m *MouseEncoder) Sync(t *Terminal, width, height, cellWidth, cellHeight, padLeft, padTop int, pressed bool) {
-	call(fnMouseEncoderSetoptFromTerminal, m.h, t.h)
+	call(fnMouseEncoderSetFromTerminal, m.h, t.h)
 	s := mouseEncoderSize{
 		size: unsafe.Sizeof(mouseEncoderSize{}), screenWidth: uint32(max(width, 1)), screenHeight: uint32(max(height, 1)),
 		cellWidth: uint32(max(cellWidth, 1)), cellHeight: uint32(max(cellHeight, 1)),
 		paddingTop: uint32(max(padTop, 0)), paddingLeft: uint32(max(padLeft, 0)),
 	}
-	call(fnMouseEncoderSetopt, m.h, 2, uintptr(unsafe.Pointer(&s)))
-	call(fnMouseEncoderSetopt, m.h, 3, uintptr(unsafe.Pointer(&pressed)))
+	call(fnMouseEncoderSet, m.h, mouseOptSize, uintptr(unsafe.Pointer(&s)))
+	call(fnMouseEncoderSet, m.h, mouseOptAnyButtonPressed, uintptr(unsafe.Pointer(&pressed)))
 }
 
 // Encode returns the bytes the program reads for a pointer event at x, y

@@ -252,6 +252,11 @@ type view struct {
 	fitW                   int
 	ox, oy                 int
 	cols, rows             int
+	// top is the grid row drawn at the element's top: the rows the grid
+	// holds above what the element shows, as when a terminal no view sized
+	// (Options.ResizeByConn) is taller than its view, leaving the cursor,
+	// and the rows a program draws under it, in sight.
+	top int
 
 	colors    vt.Colors
 	contrast  float32 // Options.MinimumContrast, as of the last refresh
@@ -299,7 +304,10 @@ type view struct {
 
 	// pending is a key that types text, until the text comes; preedit
 	// is an input method's composition and its caret.
-	pending      *pendingKey
+	pending *pendingKey
+	// commandSent are the keys with Command that went to the program,
+	// whose releases go too, whatever keys came between.
+	commandSent  map[vt.Key]bool
 	preedit      string
 	preeditCaret int
 
@@ -348,6 +356,10 @@ type view struct {
 	// does not open.
 	opening     string
 	openingPath bool
+	// menuLink is the link under the pointer when the context menu opened,
+	// and menuLinkPath whether it is a file path.
+	menuLink     string
+	menuLinkPath bool
 	// copying is the selection a release ended with Options.CopyOnSelect,
 	// and rightClick what a secondary click does, done once t.mu is
 	// released, as opening is.
@@ -431,8 +443,9 @@ func (v *view) focus(in bool) {
 	v.blinkStart = v.now()
 	if !in {
 		// Input methods drop their composition with the focus; the
-		// primary button stops selecting.
+		// primary button stops selecting; keys held let go elsewhere.
 		v.preedit, v.pending = "", nil
+		clear(v.commandSent)
 	}
 	t := v.t
 	t.mu.Lock()
@@ -483,6 +496,8 @@ func (v *view) grid(r ui.Rect) (ox, oy, cw, ch, base float32) {
 	// The grid starts at a whole pixel of the display.
 	ox = (float32(math.Round(float64(r.X*s))) + float32(v.ox)) / s
 	oy = (float32(math.Round(float64(r.Y*s))) + float32(v.oy)) / s
+	// The grid's rows above v.top stay out of sight above the element.
+	oy -= float32(v.top) * ch
 	return ox, oy, cw, ch, float32(v.baseline) / s
 }
 
@@ -652,15 +667,32 @@ func (v *view) update(now time.Time, all bool) {
 	}
 	colors := rs.Colors()
 	cols, rows := rs.Size()
-	// No row of the last refresh is taken when the colors or the number
+	// The rows the grid holds above what the view shows: its last ones,
+	// or where the cursor is, which the programs that draw near the top
+	// of a screen taller than the view keep in sight.
+	cur := rs.Cursor()
+	top := max(0, rows-v.rows)
+	if cur.InView {
+		top = min(max(0, cur.Y-v.rows+1), top)
+	}
+	// No row of the last refresh is taken when the colors, top or the number
 	// of rows changed: every row is made again.
 	prev := v.lines
-	if colors != v.colors || contrast != v.contrast || len(prev) != rows || all {
+	if colors != v.colors || contrast != v.contrast || len(prev) != rows || top != v.top || all {
 		prev = nil
 	}
 	every := prev == nil || rs.Dirty() == vt.Full
-	v.colors, v.contrast, v.cursor = colors, contrast, rs.Cursor()
+	v.colors, v.contrast, v.cursor, v.top = colors, contrast, cur, top
 	v.updateRows(rs, prev, every, cols, rows)
+	for i := range v.matches {
+		m := &v.matches[i]
+		if m.x0 > 0 && v.wideAt(m.y, m.x0-1) {
+			m.x0--
+		}
+		if m.x1+1 < cols && v.wideAt(m.y, m.x1) {
+			m.x1++
+		}
+	}
 	rs.Clean()
 	t.rmu.Unlock()
 
@@ -995,11 +1027,17 @@ func (v *view) menu(m *ui.Menu) {
 	t.mu.Lock()
 	text, selected, alt := "", false, false
 	tracking := false
+	menuLink, menuLinkPath := "", false
 	if t.term != nil {
 		text, selected = t.term.SelectionText()
 		alt = t.term.AltScreen()
 		tracking = t.term.MouseTracking() && v.c.Modifiers()&ui.Shift == 0
+		if v.cellW > 0 {
+			col, row := v.cellAt(v.pointer[0], v.pointer[1])
+			menuLink, menuLinkPath, _ = v.linkAt(col, row)
+		}
 	}
+	onMenu := t.opts.OnContextMenu
 	t.mu.Unlock()
 	if tracking {
 		// The press and its release are the program's.
@@ -1011,6 +1049,9 @@ func (v *view) menu(m *ui.Menu) {
 	if a := t.opts.RightClick; a != RightClickContextMenu {
 		v.rightClicked(a)
 		return
+	}
+	if onMenu != nil {
+		onMenu(m, ContextMenuInfo{Link: menuLink, LinkPath: menuLinkPath})
 	}
 	tx := l10n.In(v.c.Locale())
 	v.menuItem(m, tx.Copy(), ActionCopy).Disabled(!selected || text == "").OnClick(func() {
@@ -1160,6 +1201,9 @@ func (v *view) input(ev ptrEvent) {
 	v.invalidate()
 }
 
+// commandActions are the actions of the edit commands the view takes.
+var commandActions = map[string]Action{"copy": ActionCopy, "paste": ActionPaste, "selectAll": ActionSelectAll}
+
 // goos is the system whose keys keyDown reads; tests read macOS's.
 var goos = runtime.GOOS
 
@@ -1177,30 +1221,66 @@ func (v *view) keyDown(ev ui.KeyEvent) bool {
 		v.pending = &pendingKey{key: k, taken: true}
 		return true
 	}
-	mac := goos == "darwin"
 	mods, key := ev.Mods, ev.Key
 	if b, ok := t.binding(mods, key); ok {
-		if v.perform(b.Action, b.Performable) || !b.Performable {
-			// Its text and release are the binding's too.
-			k, _ := vtKey(key)
-			v.pending = &pendingKey{key: k, taken: true}
-			return true
-		}
+		return v.pressBound(b, ev)
 	}
 	if mods&ui.Super != 0 {
 		return false // the app's shortcuts
 	}
+	return v.sendPressed(ev)
+}
+
+// pressBound does what a key bound to b does: the action, else, for a
+// performable binding that leaves the key, the key goes to the program,
+// with Command too.
+func (v *view) pressBound(b Keybind, ev ui.KeyEvent) bool {
+	if v.perform(b) || !b.Performable {
+		// Its text and release are the binding's too.
+		k, _ := vtKey(ev.Key)
+		v.pending = &pendingKey{key: k, taken: true}
+		return true
+	}
+	return v.sendPressed(ev)
+}
+
+// sendPressed sends the program a key pressed, or has the text it types
+// come next, and reports whether the key went to the program. A key with
+// Command, which a performable binding left, goes when the encoder writes
+// something for it, as Command+C with the Kitty keyboard protocol or
+// Command+Home without it; else it goes on to the app's shortcuts.
+func (v *view) sendPressed(ev ui.KeyEvent) bool {
+	t := v.t
+	mac := goos == "darwin"
+	mods, key := ev.Mods, ev.Key
 	k, unshifted := vtKey(key)
 	if k == vt.KeyUnidentified {
 		return false
 	}
-	altMeta := mods&ui.Alt != 0 && (!mac || t.opts.OptionAsAlt)
+	// Command's keys type nothing, Option among them.
+	altMeta := mods&ui.Alt != 0 && mods&ui.Super == 0 && (!mac || t.opts.OptionAsAlt)
 	// AltGr types text on Windows, where it is Control and Alt.
 	altGr := goos == "windows" && mods&(ui.Ctrl|ui.Alt) == ui.Ctrl|ui.Alt
-	if typesText(key) && (mods&(ui.Ctrl|ui.Alt) == 0 || mods&ui.Alt != 0 && !altMeta && mods&ui.Ctrl == 0 || altGr) {
+	if typesText(key) && mods&ui.Super == 0 && (mods&(ui.Ctrl|ui.Alt) == 0 || mods&ui.Alt != 0 && !altMeta && mods&ui.Ctrl == 0 || altGr) {
 		// The text it types comes next.
 		v.pending = &pendingKey{key: k, unshifted: unshifted, mods: mods, repeat: ev.Repeat}
 		return false
+	}
+	action := vt.KeyPress
+	if ev.Repeat {
+		action = vt.KeyRepeat
+	}
+	if mods&ui.Super != 0 {
+		// Its release goes too.
+		if !v.sendKey(vt.KeyEvent{Action: action, Key: k, Mods: vtMods(mods), Unshifted: unshifted}) {
+			return false
+		}
+		v.pending = nil
+		if v.commandSent == nil {
+			v.commandSent = map[vt.Key]bool{}
+		}
+		v.commandSent[k] = true
+		return true
 	}
 	v.pending = nil
 	text := ""
@@ -1216,23 +1296,22 @@ func (v *view) keyDown(ev ui.KeyEvent) bool {
 			v.pending = &pendingKey{key: k, sent: true}
 		}
 	}
-	action := vt.KeyPress
-	if ev.Repeat {
-		action = vt.KeyRepeat
-	}
 	v.sendKey(vt.KeyEvent{Action: action, Key: k, Mods: vtMods(mods), Text: text, Unshifted: unshifted})
 	return true
 }
 
 // perform does what a key bound to an action does, and reports whether
-// it did something (Keybind.Performable). A performable copy lets go of
-// the selection, so that the key's next press reaches the program.
-func (v *view) perform(a Action, performable bool) bool {
-	switch a {
+// it did something (Keybind.Performable). A copy keeps the selection, as
+// Ghostty's, but a performable Control and a key that types a character,
+// as Windows Terminal's Control+C, lets go of it: the program reads that
+// key as a control character, as an interrupt, which its next press then
+// sends.
+func (v *view) perform(b Keybind) bool {
+	switch a := b.Action; a {
 	case ActionIgnore:
 		return true
 	case ActionCopy:
-		return v.copy(performable)
+		return v.copy(b.Performable && b.Mods == ui.Ctrl && typesText(b.Key))
 	case ActionPaste:
 		return v.paste()
 	case ActionSelectAll:
@@ -1319,9 +1398,14 @@ func (v *view) KeyReleased(ev ui.KeyEvent) bool {
 	k, unshifted := vtKey(ev.Key)
 	if p := v.pending; p != nil && p.taken && p.key == k {
 		// The release of a key OnKey or a keybind took, Command held or
-		// not.
+		// not, which no press sent before is left to send.
 		v.pending = nil
+		delete(v.commandSent, k)
 		return true
+	}
+	if v.commandSent[k] {
+		delete(v.commandSent, k)
+		return v.encodeKey(vt.KeyEvent{Action: vt.KeyRelease, Key: k, Mods: vtMods(ev.Mods), Unshifted: unshifted}, false)
 	}
 	if p := v.pending; p != nil && p.sent && p.key == k {
 		v.pending = nil // sent as it went down
@@ -1397,10 +1481,12 @@ func (v *view) typed(text string) {
 
 // sendKey sends a key, scrolling to the bottom and clearing the selection
 // as Ghostty does when it sends something.
-func (v *view) sendKey(k vt.KeyEvent) {
-	if v.encodeKey(k, true) {
-		v.blinkStart = v.now()
+func (v *view) sendKey(k vt.KeyEvent) bool {
+	if !v.encodeKey(k, true) {
+		return false
 	}
+	v.blinkStart = v.now()
+	return true
 }
 
 func (v *view) encodeKey(k vt.KeyEvent, press bool) bool {
@@ -1515,7 +1601,7 @@ func (v *view) paste() bool {
 		if t.opts.OnPaste(d) {
 			return true
 		}
-	case t.readsClipboard():
+	case t.ReadsClipboard():
 		var formats []transfer.Format
 		for _, f := range held {
 			if offerMIME(f) != "" {
@@ -1570,8 +1656,8 @@ func (v *view) cellAt(x, y float32) (col, row int) {
 		return 0, 0
 	}
 	col = int(math.Floor(float64((x*v.scale - float32(v.ox)) / float32(v.cellW))))
-	row = int(math.Floor(float64((y*v.scale - float32(v.oy)) / float32(v.cellH))))
-	return max(0, min(col, v.cols-1)), max(0, min(row, v.rows-1))
+	row = int(math.Floor(float64((y*v.scale-float32(v.oy))/float32(v.cellH)))) + v.top
+	return max(0, min(col, v.cols-1)), max(v.top, min(row, v.top+v.rows-1))
 }
 
 // pointerEvent reports the pointer to the program that takes the mouse, or
@@ -1610,6 +1696,14 @@ func (v *view) pointerEvent(ev ptrEvent) bool {
 		v.opening, v.openingPath, v.linkPress = link, path, true
 		return true
 	}
+	// Command over the prose a program's autolink takes, which linkAt
+	// finds no link in: the click opens nothing, nor goes to the program,
+	// which would open the URL with the prose.
+	if link == "" && ev.kind == ui.PointerPress && ev.button == 0 && ev.mods&ui.Cmd != 0 &&
+		!v.selecting && !v.reporting && !v.overScrollbar(ev.x, ev.y) && v.hyperlinkAt(v.cellAt(ev.x, ev.y)) != "" {
+		v.linkPress = true
+		return true
+	}
 	tracking := t.term.MouseTracking() && ev.mods&ui.Shift == 0
 	if tracking && !v.selecting || v.reporting {
 		return v.report(ev)
@@ -1625,9 +1719,14 @@ func (v *view) pointerEvent(ev ptrEvent) bool {
 	px, py := float64(ev.x*v.scale), float64(ev.y*v.scale)
 	switch ev.kind {
 	case ui.PointerPress:
-		if ev.button != 0 {
+		if ev.button == 1 {
+			v.menuLink, v.menuLinkPath, _ = v.linkAt(col, row)
 			return false // the context menu
 		}
+		if ev.button != 0 {
+			return false
+		}
+		v.menuLink, v.menuLinkPath = "", false
 		if ev.mods&ui.Alt != 0 && v.clickToMove(col, row) {
 			return true
 		}
@@ -1842,15 +1941,29 @@ func (v *view) linkAt(col, row int) (link string, path bool, at linkSpan) {
 		return "", false, linkSpan{}
 	}
 	if url := v.hyperlinkAt(col, row); url != "" {
-		// The hyperlink's cells are those around the cell with its URL,
-		// counted across the rows it wraps over.
-		// A row's edge is crossed only where it wraps.
-		at := func(i int) bool { return v.hyperlinkAt(i%v.cols, i/v.cols) == url }
+		// This row's cells, so an autolink can end before the prose a
+		// program linked with the URL. A clean hyperlink is the link as
+		// a whole, across the rows it wraps over.
+		x0, x1 := col, col+1
+		for x0 > 0 && v.hyperlinkAt(x0-1, row) == url {
+			x0--
+		}
+		for x1 < v.cols && v.hyperlinkAt(x1, row) == url {
+			x1++
+		}
+		text, cols := t.term.RowText(row)
+		if u, a, b, ok := v.autolink(url, row, text, cols, x0, x1); ok {
+			if u == "" || col < a || col >= b {
+				return "", false, linkSpan{}
+			}
+			return u, false, linkSpan{row: row, x0: a, x1: b, last: row}
+		}
+		atCell := func(i int) bool { return v.hyperlinkAt(i%v.cols, i/v.cols) == url }
 		a, b := row*v.cols+col, row*v.cols+col+1
-		for a > 0 && (a%v.cols != 0 || v.wraps(a/v.cols-1)) && at(a-1) {
+		for a > 0 && (a%v.cols != 0 || v.wraps(a/v.cols-1)) && atCell(a-1) {
 			a--
 		}
-		for b < v.rows*v.cols && (b%v.cols != 0 || v.wraps(b/v.cols-1)) && at(b) {
+		for b < v.rows*v.cols && (b%v.cols != 0 || v.wraps(b/v.cols-1)) && atCell(b) {
 			b++
 		}
 		return url, false, v.spanOf(a, b)
@@ -1878,11 +1991,93 @@ func (v *view) linkAt(col, row int) (link string, path bool, at linkSpan) {
 		return url, false, v.spanOf(a, b)
 	}
 	if t.opts.OpenLink != nil {
-		if p, a, b := pathAt(text, cols, i); p != "" {
-			return p, true, v.spanOf(a, b)
+		// A path may wrap onto the rows around this one, by the terminal
+		// or by the program. pathAtRows asks pathAt, then LinkPath:
+		// without it a directory is not a link. The span is this row's
+		// cells; a click on any of them opens the path whole.
+		rows, atRow := []linkRow{v.linkRowAt(row)}, 0
+		for y := row - 1; y >= 0 && atRow < maxLinkRows; y-- {
+			r := v.linkRowAt(y)
+			if !r.goesOn() {
+				break
+			}
+			rows, atRow = append([]linkRow{r}, rows...), atRow+1
+		}
+		for y := row + 1; y < v.rows && len(rows)-1-atRow < maxLinkRows && rows[len(rows)-1].goesOn(); y++ {
+			rows = append(rows, v.linkRowAt(y))
+		}
+		if p, x0, x1 := pathAtRows(rows, atRow, col, t.isLink); p != "" {
+			return p, true, linkSpan{row: row, x0: x0, x1: x1, last: row}
 		}
 	}
 	return "", false, linkSpan{}
+}
+
+// linkRowAt is row y of the viewport for pathAtRows; t.mu is held.
+func (v *view) linkRowAt(y int) linkRow {
+	text, cols := v.t.term.RowText(y)
+	_, wrap := v.t.term.Row(y)
+	n := len(text)
+	// A wide rune at the edge leaves its spacer cell out of the text.
+	return linkRow{text, cols, wrap, n > 0 && cols[n-1] >= v.cols-2 && text[n-1] != ' ', v.cols}
+}
+
+// autolink reads a hyperlink whose cells print its URL, as a Markdown
+// autolink's do, as that URL printed as text: such a program may take the
+// prose after a URL for part of it, as the 。工单 of https://x.y/a。工单.
+// Given the hyperlink's cells on row, x0 up to x1, it returns the URL that
+// urlAt finds and the cells it spans, or "" when the cells print only the
+// prose, with ok. The cells print the URL from its start, or a part of it
+// that goes on from the row above, which holds the same hyperlink: a long
+// URL wraps, by the terminal or by the program, often with an indent. ok is
+// false for a URL urlAt takes whole, and for cells that print other text.
+// A row under one scrolled out of sight may go on from it. t.mu is held.
+func (v *view) autolink(url string, row int, text []rune, cols []int, x0, x1 int) (u string, a, b int, ok bool) {
+	m := urlPattern.FindStringIndex(url)
+	if m == nil || m[0] != 0 || trimURL(url[:m[1]]) == url {
+		return "", 0, 0, false
+	}
+	var printed []rune
+	first := -1
+	for i, c := range cols {
+		if x0 <= c && c < x1 {
+			if first < 0 {
+				first = i
+			}
+			printed = append(printed, text[i])
+		}
+	}
+	off := strings.Index(url, string(printed))
+	if len(printed) == 0 || off < 0 {
+		return "", 0, 0, false
+	}
+	off = utf8.RuneCountInString(url[:off])
+	outOfSight := row == 0 && v.t.term.Scrollbar().Offset > 0 // the row above
+	if off > 0 && !outOfSight && !v.hasHyperlink(url, row-1) {
+		return "", 0, 0, false
+	}
+	if u = trimURL(url[:m[1]]); !urlPattern.MatchString(u) {
+		return "", 0, 0, false
+	}
+	n := utf8.RuneCountInString(u) - off // the runes of u on this row
+	if n <= 0 {
+		return "", 0, 0, true
+	}
+	if n < len(printed) {
+		x1 = cols[first+n]
+	}
+	return u, x0, x1, true
+}
+
+// hasHyperlink reports whether a cell of row has the hyperlink url; t.mu
+// is held.
+func (v *view) hasHyperlink(url string, row int) bool {
+	for x := 0; x < v.cols && row >= 0; x++ {
+		if v.hyperlinkAt(x, row) == url {
+			return true
+		}
+	}
+	return false
 }
 
 // hyperlinkAt is the URL of the hyperlink (OSC 8) at the cell, or ""; t.mu
