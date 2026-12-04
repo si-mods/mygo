@@ -286,19 +286,24 @@ func (t *Terminal) sendReply(p []byte) {
 	}
 }
 
-// readsClipboard reports whether the program reads the clipboard itself
-// (mode 5522), as a paste then offers it all the clipboard holds.
-func (t *Terminal) readsClipboard() bool {
+// ReadsClipboard reports whether the program reads the clipboard itself
+// (mode 5522), as a paste then offers it all the clipboard holds: an app
+// that pastes for the program, as a file it sends to the program's
+// machine, leaves such a program to read it.
+func (t *Terminal) ReadsClipboard() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.term != nil && t.term.Mode(vt.ModePasteEvents)
 }
 
-// dropFiles pastes the paths of files dropped on the terminal, as Ghostty
-// does: each quoted for the program's shell, spaces between them, so that
-// a shell takes them as arguments and an agent as files it attaches. A
-// program that reads the clipboard itself (mode 5522) is offered them as a
-// file list too, when the paths make one.
+// dropFiles pastes the paths of files dropped on the terminal: each quoted
+// for the program's shell, a space after each, as iTerm2 and Terminal do,
+// so that a shell takes them as arguments and an agent as files it
+// attaches, and the paths of a next drop do not join the last. The space
+// is inside a bracketed paste too, as iTerm2 pastes it, which agents that
+// attach the files of a paste take. A program that reads the clipboard
+// itself (mode 5522) is offered them as a file list too, when the paths
+// make one.
 func (t *Terminal) dropFiles(paths []string) {
 	if len(paths) == 0 {
 		return
@@ -307,7 +312,7 @@ func (t *Terminal) dropFiles(paths []string) {
 	for i, p := range paths {
 		escaped[i] = t.quoting.quote(p)
 	}
-	text := transfer.Bytes(transfer.Text, []byte(strings.Join(escaped, " ")))
+	text := transfer.Bytes(transfer.Text, []byte(strings.Join(escaped, " ")+" "))
 	d, err := transfer.FileData(paths...)
 	if err != nil {
 		t.PasteData(transfer.New(transfer.NewItem(text)))

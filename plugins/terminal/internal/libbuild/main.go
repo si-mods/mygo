@@ -2,11 +2,11 @@
 // Ghostty's sources at a commit, with Zig (the version Ghostty asks for),
 // and writes mygo-plugin.json, which names the files and their SHA-256 for
 // the CLI and the terminal package, and ghostty_themes.go, the themes that
-// Ghostty ships:
+// Ghostty ships and its version:
 //
 //	go generate ./plugins/terminal
 //
-// With -themes, it only writes the themes, which needs no Zig.
+// With -themes, it only writes ghostty_themes.go, which needs no Zig.
 //
 // The files go into plugins/terminal/build, to publish as the assets of the
 // release libghostty-vt-<commit>, which mygo-plugin.json points at:
@@ -34,8 +34,9 @@ import (
 	"strings"
 )
 
-// commit is the commit of Ghostty this package binds.
-const commit = "befcdfd2c3a1cb24d9ec886e93c95b2b5daa7028"
+// commit is the commit of Ghostty this package binds: the tag vt-1.0.1,
+// libghostty-vt 1.0.1.
+const commit = "108cacb17ed8990840cd14abfce43d8ed8503ca1"
 
 var targets = []struct {
 	goos, goarch, zig string
@@ -54,8 +55,8 @@ var targets = []struct {
 func main() {
 	src := flag.String("src", "", "a checkout of Ghostty, at the commit (cloned into the user's cache when empty)")
 	out := flag.String("out", "build", "the directory of the libraries")
-	release := flag.String("release", "https://github.com/egoist/mygo/releases/download/libghostty-vt-"+commit[:12], "the URL of the release hosting the libraries")
-	themes := flag.Bool("themes", false, "only write the themes")
+	release := flag.String("release", "https://github.com/si-mods/mygo/releases/download/libghostty-vt-"+commit[:12], "the URL of the release hosting the libraries")
+	themes := flag.Bool("themes", false, "only write ghostty_themes.go")
 	flag.Parse()
 	if *themes {
 		writeThemes(*src)
@@ -75,7 +76,9 @@ func main() {
 		}
 		defer os.RemoveAll(prefix)
 		log.Printf("building %s/%s", t.goos, t.goarch)
-		run(*src, "zig", "build", "-Demit-lib-vt", "-Dtarget="+t.zig, "-Doptimize=ReleaseFast", "-Dstrip=true", "--prefix", prefix)
+		// No xcframework: the shared library is all apps load, and making
+		// one takes xcodebuild, which the Command Line Tools lack.
+		run(*src, "zig", "build", "-Demit-lib-vt", "-Demit-xcframework=false", "-Dtarget="+t.zig, "-Doptimize=fast", "-Dstrip=true", "--prefix", prefix)
 		ext := filepath.Ext(t.name)
 		asset := fmt.Sprintf("libghostty-vt-%s-%s%s", t.goos, t.goarch, ext)
 		built := filepath.Join(prefix, t.built)

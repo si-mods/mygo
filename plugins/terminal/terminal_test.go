@@ -1028,6 +1028,147 @@ func TestCopyAndPasteKeys(t *testing.T) {
 	}
 }
 
+// TestPerformableCopyKeys: Command+C on macOS and Control+Shift+C
+// elsewhere copy a selection, which stays, as Ghostty's; without one they
+// go on to the program, which may copy its own, as one tracking the mouse
+// does (#339), their release too. The Edit menu's Copy, a click, sends
+// nothing. Windows Terminal's Control+C lets go of the selection.
+func TestPerformableCopyKeys(t *testing.T) {
+	loadLib(t)
+	defer func(was string) { goos = was }(goos)
+	for _, c := range []struct {
+		goos   string
+		mods   ui.Modifiers
+		legacy string // sent without the Kitty keyboard protocol
+		kitty  string // with its releases
+	}{
+		{"darwin", ui.Super, "", "\x1b[99;9u\x1b[99;9:3u"},
+		{"linux", ui.Ctrl | ui.Shift, "", "\x1b[99;6u\x1b[99;6:3u"},
+		{"windows", ui.Ctrl | ui.Shift, "", "\x1b[99;6u\x1b[99;6:3u"},
+	} {
+		t.Run(c.goos, func(t *testing.T) {
+			goos = c.goos
+			conn := newPipe()
+			term, err := New(Options{Conn: conn, NoDefaultKeybinds: true, Keybinds: defaultKeybinds(c.goos)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer term.Close()
+			term.Feed([]byte("some text"))
+			tt := newTester(func() { show(term) }, 400, 200)
+			tt.Frame()
+			v := term.v
+			press := func(mods ui.Modifiers) {
+				v.keyDown(ui.KeyEvent{Mods: mods, Key: ui.KeyC})
+				v.KeyReleased(ui.KeyEvent{Mods: mods, Key: ui.KeyC})
+			}
+			selected := func() bool {
+				text, ok := term.term.SelectionText()
+				return ok && text == "some text"
+			}
+			tt.Command("selectAll")
+			for range 2 {
+				press(c.mods)
+				if got := tt.Clipboard(); got != "some text" {
+					t.Errorf("the copy key copied %q", got)
+				}
+				if got := conn.take(term); got != "" {
+					t.Errorf("the copy key with a selection sent %q", got)
+				}
+				if !selected() {
+					t.Error("the copy key let go of the selection")
+				}
+			}
+			if c.goos == "windows" {
+				tt.SetClipboard("")
+				press(ui.Ctrl)
+				if got := tt.Clipboard(); got != "some text" || selected() {
+					t.Errorf("Control+C copied %q and kept the selection: %v", got, selected())
+				}
+				press(ui.Ctrl)
+				if got := conn.take(term); got != "\x03" {
+					t.Errorf("the next Control+C sent %q", got)
+				}
+			}
+			tt.Key(0, ui.KeyEscape)
+			conn.take(term)
+			tt.SetClipboard("clipboard")
+			press(c.mods)
+			if got := conn.take(term); got != c.legacy {
+				t.Errorf("the copy key without a selection sent %q, want %q", got, c.legacy)
+			}
+			term.Feed([]byte("\x1b[>3u")) // and report releases
+			press(c.mods)
+			if got := conn.take(term); got != c.kitty {
+				t.Errorf("the copy key without a selection sent %q with the Kitty keyboard protocol, want %q", got, c.kitty)
+			}
+			// The Edit menu's Copy: clicked, it sends nothing; chosen by
+			// the key, as macOS's menu takes Command+C before the view
+			// sees it, the key goes on, its release too.
+			tt.Command("copy")
+			if got := conn.take(term); got != "" {
+				t.Errorf("the Edit menu's Copy clicked without a selection sent %q", got)
+			}
+			byKey := func() {
+				v.keyDown(ui.KeyEvent{Mods: c.mods, Key: ui.KeyC})
+				v.KeyReleased(ui.KeyEvent{Mods: c.mods, Key: ui.KeyC})
+			}
+			byKey()
+			if got := conn.take(term); got != c.kitty {
+				t.Errorf("the Edit menu's Copy by its key without a selection sent %q, want %q", got, c.kitty)
+			}
+			if got := tt.Clipboard(); got != "clipboard" {
+				t.Errorf("the clipboard became %q", got)
+			}
+			tt.Command("selectAll")
+			byKey()
+			if got := conn.take(term); got != "" || tt.Clipboard() != "some text" || !selected() {
+				t.Errorf("the Edit menu's Copy by its key with a selection sent %q, copied %q, kept the selection: %v", got, tt.Clipboard(), selected())
+			}
+		})
+	}
+}
+
+// TestPerformableCommandKeyAlt: a performable binding of Command, Option
+// and a key that leaves the key sends it with both, not as Option as Meta
+// (Esc and the character), and the window's losing the keyboard before
+// the release lets go of the key, as of any key whose release goes
+// elsewhere.
+func TestPerformableCommandKeyAlt(t *testing.T) {
+	loadLib(t)
+	defer func(was string) { goos = was }(goos)
+	goos = "darwin"
+	conn := newPipe()
+	mods := ui.Super | ui.Alt
+	term, err := New(Options{Conn: conn, OptionAsAlt: true, Keybinds: []Keybind{{Mods: mods, Key: ui.KeyC, Action: ActionCopy, Performable: true}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	tt := newTester(func() { show(term) }, 400, 200)
+	tt.Frame()
+	v := term.v
+	v.keyDown(ui.KeyEvent{Mods: mods, Key: ui.KeyC})
+	v.KeyReleased(ui.KeyEvent{Mods: mods, Key: ui.KeyC})
+	// Ghostty's encoder has Option as Alt prefix Esc to the key.
+	if got, want := conn.take(term), "\x1bc"; got != want {
+		t.Errorf("Command-Option-C sent %q, want %q", got, want)
+	}
+	term.Feed([]byte("\x1b[>3u"))
+	v.keyDown(ui.KeyEvent{Mods: mods, Key: ui.KeyC})
+	v.KeyReleased(ui.KeyEvent{Mods: mods, Key: ui.KeyC})
+	if got, want := conn.take(term), "\x1b[99;11u\x1b[99;11:3u"; got != want {
+		t.Errorf("Command-Option-C sent %q with the Kitty keyboard protocol, want %q", got, want)
+	}
+	v.keyDown(ui.KeyEvent{Mods: mods, Key: ui.KeyC})
+	tt.SetFocused(false)
+	tt.Frame()
+	v.KeyReleased(ui.KeyEvent{Mods: mods, Key: ui.KeyC})
+	if got, want := conn.take(term), "\x1b[99;11u"; got != want {
+		t.Errorf("Command-Option-C let go of after the focus left sent %q, want %q", got, want)
+	}
+}
+
 // TestUnboundKeys: keys bound to ActionNone reach the program, as do
 // Control-C and -V outside Windows, and a secondary click shows the menu.
 func TestUnboundKeys(t *testing.T) {
@@ -1065,7 +1206,7 @@ func TestUnboundKeys(t *testing.T) {
 // TestKeybinds: Options.Keybinds replace the defaults of their keys, in
 // order, ActionNone unbinds, and NoDefaultKeybinds starts from none.
 func TestKeybinds(t *testing.T) {
-	copyKey := Keybind{Mods: ui.Ctrl | ui.Shift, Key: ui.KeyC, Action: ActionCopy}
+	copyKey := Keybind{Mods: ui.Ctrl | ui.Shift, Key: ui.KeyC, Action: ActionCopy, Performable: true}
 	if runtime.GOOS == "darwin" {
 		copyKey.Mods = ui.Super
 	}
@@ -1077,6 +1218,7 @@ func TestKeybinds(t *testing.T) {
 		{Mods: ui.Ctrl, Key: ui.KeyC, Action: ActionCopy, Performable: true},
 		{Mods: ui.Ctrl, Key: ui.KeyV, Action: ActionPaste, Performable: true},
 		{Mods: ui.Shift, Key: ui.KeyInsert, Action: ActionPaste},
+		{Mods: ui.Ctrl, Key: ui.KeyInsert, Action: ActionCopy},
 	} {
 		if !slices.Contains(win, k) {
 			t.Errorf("Windows' defaults have no %v", k)
@@ -3265,9 +3407,10 @@ func TestQuotePaths(t *testing.T) {
 	}
 }
 
-// Files dropped on a terminal paste their paths, escaped for a shell and
-// between spaces, as Ghostty does: bracketed for a program that asks, so
-// that an agent takes them as files it attaches.
+// Files dropped on a terminal paste their paths, escaped for a shell, each
+// followed by a space, so that a next drop's paths do not join the last:
+// bracketed for a program that asks, so that an agent takes them as files
+// it attaches.
 func TestDropFiles(t *testing.T) {
 	loadLib(t)
 	conn := newPipe()
@@ -3279,10 +3422,10 @@ func TestDropFiles(t *testing.T) {
 	tt := newTester(func() { View(term).Style(fill) }, 400, 200)
 	tt.Frame()
 	paths := []string{"/Users/me/My Shots/shot (1).png", "/tmp/a&b.txt"}
-	want := []string{`/Users/me/My\ Shots/shot\ \(1\).png /tmp/a\&b.txt`, `/tmp/a\&b.txt`}
+	want := []string{`/Users/me/My\ Shots/shot\ \(1\).png /tmp/a\&b.txt `, `/tmp/a\&b.txt `}
 	if runtime.GOOS == "windows" {
 		paths = []string{`C:\Users\me\My Shots\shot (1).png`, `C:\tmp\ab.txt`}
-		want = []string{`'C:\Users\me\My Shots\shot (1).png' C:\tmp\ab.txt`, `C:\tmp\ab.txt`}
+		want = []string{`'C:\Users\me\My Shots\shot (1).png' C:\tmp\ab.txt `, `C:\tmp\ab.txt `}
 	}
 	if !tt.DropFiles(100, 100, paths...) {
 		t.Fatal("the terminal did not take the files")
@@ -3300,8 +3443,6 @@ func TestDropFiles(t *testing.T) {
 	}
 }
 
-// OnDrop sees dropped files first, and a drop it takes pastes nothing, as
-// when an app uploads the files to the remote machine a program runs on.
 func TestOnDrop(t *testing.T) {
 	loadLib(t)
 	conn := newPipe()
@@ -3358,5 +3499,299 @@ func TestBlurEndsSelecting(t *testing.T) {
 	tt.Command("copy")
 	if got := tt.Clipboard(); got != "hello" {
 		t.Errorf("the selection followed the pointer with no button held: %q", got)
+	}
+}
+
+// TestCommandKeySent: a key with Command that a performable binding
+// leaves goes to the program only when the program reads it (the Kitty
+// keyboard protocol), else on to the app's shortcuts (#339 review); its
+// release goes whatever keys come between; Options.OnKey is asked about
+// the key that chose a menu's command, as about one pressed; and any edit
+// command chosen by a key bound to its action does what the key does.
+func TestCommandKeySent(t *testing.T) {
+	loadLib(t)
+	defer func(was string) { goos = was }(goos)
+	goos = "darwin"
+	conn := newPipe()
+	var asked []ui.Key
+	takeV := false
+	term, err := New(Options{Conn: conn, NoDefaultKeybinds: true,
+		Keybinds: append(defaultKeybinds("darwin"), Keybind{Mods: ui.Super, Key: ui.KeyV, Action: ActionPaste, Performable: true}),
+		OnKey: func(mods ui.Modifiers, key ui.Key) bool {
+			asked = append(asked, key)
+			return takeV && key == ui.KeyV
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	tt := newTester(func() { show(term) }, 400, 200)
+	tt.Frame()
+	tt.SetClipboard("")
+	v := term.v
+	keyDown := func(k ui.Key) bool {
+		return v.keyDown(ui.KeyEvent{Mods: ui.Super, Key: k})
+	}
+	keyUp := func(k ui.Key) bool {
+		return v.KeyReleased(ui.KeyEvent{Mods: ui.Super, Key: k})
+	}
+	// Without the Kitty keyboard protocol Command+C reads as nothing.
+	if keyDown(ui.KeyC) || keyUp(ui.KeyC) {
+		t.Error("the view took Command+C, which sent nothing")
+	}
+	// The menu's Copy is the view's whatever its key did.
+	if !v.Command("copy", true) {
+		t.Error("the view left the Copy command")
+	}
+	if got := conn.take(term); got != "" {
+		t.Errorf("Command+C sent %q", got)
+	}
+	// A key OnKey took keeps its release when Command+C goes on.
+	takeV = true
+	keyDown(ui.KeyV)
+	takeV = false
+	keyDown(ui.KeyC)
+	if !keyUp(ui.KeyV) {
+		t.Error("the release of Command+V, which OnKey took, went on")
+	}
+	term.Feed([]byte("\x1b[>3u"))
+	// Command+V between Command+C's press and release.
+	keyDown(ui.KeyC)
+	takeV = true
+	keyDown(ui.KeyV)
+	keyUp(ui.KeyV)
+	takeV = false
+	keyUp(ui.KeyC)
+	if got, want := conn.take(term), "\x1b[99;9u\x1b[99;9:3u"; got != want {
+		t.Errorf("Command+C around Command+V sent %q, want %q", got, want)
+	}
+	// A repeat that copies takes the release, which no press sent
+	// before goes after.
+	term.Feed([]byte("some text"))
+	keyDown(ui.KeyC)
+	v.Command("selectAll", true)
+	v.keyDown(ui.KeyEvent{Mods: ui.Super, Key: ui.KeyC, Repeat: true})
+	keyUp(ui.KeyC)
+	keyUp(ui.KeyC)
+	if got, want := conn.take(term), "\x1b[99;9u"; got != want {
+		t.Errorf("Command+C, then a repeat that copied, sent %q, want %q", got, want)
+	}
+	tt.Key(0, ui.KeyEscape)
+	conn.take(term)
+	tt.SetClipboard("")
+	// Paste chosen by performable Command+V with nothing to paste sends
+	// the key; clicked, it sends nothing.
+	asked = nil
+	keyDown(ui.KeyV)
+	keyUp(ui.KeyV)
+	tt.Command("paste")
+	if got, want := conn.take(term), "\x1b[118;9u\x1b[118;9:3u"; got != want {
+		t.Errorf("Paste by Command+V sent %q, want %q", got, want)
+	}
+	if len(asked) != 1 || asked[0] != ui.KeyV {
+		t.Errorf("OnKey was asked about %v", asked)
+	}
+	takeV = true
+	keyDown(ui.KeyV)
+	keyUp(ui.KeyV)
+	if got := conn.take(term); got != "" {
+		t.Errorf("Paste by a Command+V OnKey took sent %q", got)
+	}
+}
+
+// TestCommandKeyLegacy: without the Kitty keyboard protocol a Command key
+// a performable binding leaves goes to the program when the encoder writes
+// something for it, as Command+Home on a full-screen program's screen,
+// which Ghostty sends the same.
+func TestCommandKeyLegacy(t *testing.T) {
+	loadLib(t)
+	defer func(was string) { goos = was }(goos)
+	goos = "darwin"
+	conn := newPipe()
+	term, err := New(Options{Conn: conn, NoDefaultKeybinds: true, Keybinds: defaultKeybinds("darwin")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	term.Feed([]byte("\x1b[?1049h"))
+	tt := newTester(func() { show(term) }, 400, 200)
+	tt.Frame()
+	v := term.v
+	if !v.keyDown(ui.KeyEvent{Mods: ui.Super, Key: ui.KeyHome}) {
+		t.Error("the view left Command+Home, which it sent")
+	}
+	v.KeyReleased(ui.KeyEvent{Mods: ui.Super, Key: ui.KeyHome})
+	if got, want := conn.take(term), "\x1b[1;9H"; got != want {
+		t.Errorf("Command+Home sent %q, want %q", got, want)
+	}
+}
+
+// TestPerformableCopyKeepsSelection: only a performable copy on Control
+// and a key that types a character lets go of the selection.
+func TestPerformableCopyKeepsSelection(t *testing.T) {
+	loadLib(t)
+	conn := newPipe()
+	term, err := New(Options{Conn: conn, Keybinds: []Keybind{{Mods: ui.Ctrl, Key: ui.KeyInsert, Action: ActionCopy, Performable: true}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	term.Feed([]byte("some text"))
+	tt := newTester(func() { show(term) }, 400, 200)
+	tt.Command("selectAll")
+	tt.Key(ui.Ctrl, ui.KeyInsert)
+	if text, ok := term.term.SelectionText(); tt.Clipboard() != "some text" || !ok || text != "some text" {
+		t.Errorf("performable Control+Insert copied %q and left the selection %q, %v", tt.Clipboard(), text, ok)
+	}
+}
+
+// TestCommandClickAutolinkProse: a program that links the URL it prints
+// may take the CJK prose after it for the URL's, as Markdown's autolinks
+// do; the link is the URL printed, its cells only, and the prose no link.
+// A URL wrapped onto the next row is the same link on both, and a link
+// that prints other text is taken as it is.
+func TestCommandClickAutolinkProse(t *testing.T) {
+	loadLib(t)
+	const u = "https://github.com/si-mods/gorex"
+	link := func(url, text string) string { return "\x1b]8;;" + url + "\x1b\\" + text + "\x1b]8;;\x1b\\" }
+	for _, tc := range []struct {
+		name, feed string
+		col, row   int
+		want       string
+		span       linkSpan
+	}{
+		{"url", link(u+"。工单类型选的是", u+"。工单类型选的是") + " x", 3, 0, u, linkSpan{0, 0, 32, 0}},
+		{"prose", link(u+"。工单类型选的是", u+"。工单类型选的是") + " x", 36, 0, "", linkSpan{}},
+		{"wrapped head", "\x1b[28G" + link(u+"。工单", u+"。工单"), 30, 0, u, linkSpan{0, 27, 48, 0}},
+		{"wrapped tail", "\x1b[28G" + link(u+"。工单", u+"。工单"), 3, 1, u, linkSpan{1, 0, 11, 1}},
+		{"wrapped prose", "\x1b[28G" + link(u+"。工单", u+"。工单"), 12, 1, "", linkSpan{}},
+		{"label", link(u+"。工单", "文档") + " x", 1, 0, u + "。工单", linkSpan{0, 2, 6, 0}},
+		{"label at the start", link("https://example.com/文档", "文档") + " x", 1, 0, "https://example.com/文档", linkSpan{0, 0, 4, 0}},
+		{"indented head", "  " + link(u+"。工单类型", u[:20]) + "\r\n  " + link(u+"。工单类型", u[20:]+"。工单类型"), 4, 0, u, linkSpan{0, 2, 22, 0}},
+		{"indented tail", "  " + link(u+"。工单类型", u[:20]) + "\r\n  " + link(u+"。工单类型", u[20:]+"。工单类型"), 4, 1, u, linkSpan{1, 2, 14, 1}},
+		{"indented prose", "  " + link(u+"。工单类型", u[:20]) + "\r\n  " + link(u+"。工单类型", u[20:]+"。工单类型"), 16, 1, "", linkSpan{}},
+		{"indented prose row", "  " + link(u+"。工单", u) + "\r\n  " + link(u+"。工单", "。工单"), 3, 1, "", linkSpan{}},
+		{"wide at the edge", "\x1b[16G" + link(u+"。工单", u+"。工单"), 20, 0, u, linkSpan{0, 15, 47, 0}},
+		{"wide at the edge prose", "\x1b[16G" + link(u+"。工单", u+"。工单"), 1, 1, "", linkSpan{}},
+		{"clean", link(u, u) + "。工单", 3, 0, u, linkSpan{0, 0, 32, 0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			term, err := New(Options{Conn: newPipe()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer term.Close()
+			if tc.name == "label" {
+				tc.feed = "文" + tc.feed
+				tc.col += 2
+			}
+			term.Feed([]byte(tc.feed))
+			tt := newTester(func() { show(term) }, 400, 200)
+			tt.Frame()
+			if term.v.cols != 48 {
+				t.Fatalf("%d columns, the cases want 48", term.v.cols)
+			}
+			term.mu.Lock()
+			got, _, span := term.v.linkAt(tc.col, tc.row)
+			term.mu.Unlock()
+			if got != tc.want || span != tc.span {
+				t.Errorf("link at %d,%d is %q %+v, want %q %+v", tc.col, tc.row, got, span, tc.want, tc.span)
+			}
+		})
+	}
+}
+
+// TestCommandClickAutolinkProseTopRow: a wrapped autolink whose first row
+// went out of sight is read on the top row as the rest of the URL printed.
+func TestCommandClickAutolinkProseTopRow(t *testing.T) {
+	loadLib(t)
+	term, err := New(Options{Conn: newPipe()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	const u = "https://github.com/si-mods/gorex"
+	link := func(text string) string { return "\x1b]8;;" + u + "。工单类型\x1b\\" + text + "\x1b]8;;\x1b\\" }
+	tt := newTester(func() { show(term) }, 400, 200)
+	tt.Frame()
+	term.Feed([]byte("  " + link(u[:20]) + "\r\n  " + link(u[20:]+"。工单类型") + strings.Repeat("\r\n", term.v.rows-1)))
+	tt.Frame()
+	term.mu.Lock()
+	got, _, span := term.v.linkAt(4, 0)
+	prose, _, _ := term.v.linkAt(16, 0)
+	term.mu.Unlock()
+	if got != u || span != (linkSpan{0, 2, 14, 0}) || prose != "" {
+		t.Errorf("top row: link %q %+v, prose %q; want %q over 2..14 and no link", got, span, prose, u)
+	}
+}
+
+// TestCommandClickAutolinkProseToNoOne: a Command click on the prose a
+// program's autolink takes opens nothing and goes to no program that takes
+// the mouse, which would open the URL with the prose; one on its URL opens
+// the URL printed.
+func TestCommandClickAutolinkProseToNoOne(t *testing.T) {
+	loadLib(t)
+	conn := newPipe()
+	term, err := New(Options{Conn: conn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	const u = "https://github.com/si-mods/gorex"
+	term.Feed([]byte("\x1b[?1002h\x1b[?1006h\x1b]8;;" + u + "。工单\x1b\\" + u + "。工单\x1b]8;;\x1b\\ x"))
+	tt := newTester(func() { show(term) }, 400, 200)
+	tt.Frame()
+	x, y := cellCenter(term, 34, 0)
+	tt.ClickAtWith(ui.Cmd, x, y)
+	x, y = cellCenter(term, 3, 0)
+	tt.ClickAtWith(ui.Cmd, x, y)
+	if got := tt.OpenedURLs(); !slices.Equal(got, []string{u}) {
+		t.Errorf("system opened %q, want only %q", got, u)
+	}
+	if got := conn.take(term); got != "" {
+		t.Errorf("sent %q to the program, want nothing", got)
+	}
+	// Elsewhere a Command click still goes to the program.
+	x, y = cellCenter(term, 40, 0)
+	tt.ClickAtWith(ui.Cmd, x, y)
+	if got := conn.take(term); strings.Count(got, "\x1b[<") != 2 {
+		t.Errorf("sent %q, want the press and the release of a click off the link", got)
+	}
+}
+
+// TestCommandClickWrappedPath: a path that wraps onto the next row, by the
+// terminal or by the program, opens whole from either row.
+func TestCommandClickWrappedPath(t *testing.T) {
+	loadLib(t)
+	const path = "src/internal/aaaaaaaaaaaa/bbbbbbbbbbbb/cccccccccccc/dddddddddddd.go"
+	for _, c := range []struct{ name, feed string }{
+		{"terminal wrap", "see " + path + " ok"},
+		// The program fills the row (48 columns), then indents the rest.
+		{"program wrap", "see " + path[:44] + "\r\n  " + path[44:] + " ok"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var opened []string
+			term, err := New(Options{Conn: newPipe(), OpenLink: func(link string) bool {
+				opened = append(opened, link)
+				return true
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer term.Close()
+			term.Feed([]byte(c.feed))
+			tt := newTester(func() { show(term) }, 400, 200)
+			tt.Frame()
+			if term.v.cols != 48 {
+				t.Fatalf("%d columns, the test wants 48", term.v.cols)
+			}
+			for _, cell := range [][2]int{{10, 0}, {10, 1}} {
+				x, y := cellCenter(term, cell[0], cell[1])
+				tt.ClickAtWith(ui.Cmd, x, y)
+			}
+			if want := []string{path, path}; !slices.Equal(opened, want) {
+				t.Errorf("opened %q, want %q", opened, want)
+			}
+		})
 	}
 }

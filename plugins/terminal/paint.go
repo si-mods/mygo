@@ -366,6 +366,18 @@ func (v *view) buildRow(line *rowCache, rs *vt.RenderState, cells []vt.Cell, col
 	line.clear()
 	line.ok, line.filled = true, true
 	line.selA, line.selB, line.sel = rs.RowSelection()
+	if line.sel {
+		// Expand a selection that starts on a wide character's trailing
+		// spacer or ends on its leading cell so wide characters are never
+		// highlighted in half.
+		n := min(len(cells), cols)
+		if line.selA > 0 && line.selA < n && cells[line.selA].Wide == vt.SpacerTail {
+			line.selA--
+		}
+		if line.selB >= 0 && line.selB < n && cells[line.selB].Wide == vt.WideChar && line.selB+1 < cols {
+			line.selB++
+		}
+	}
 	def := resolved{fg: color(v.colors.Foreground), bg: color(v.colors.Background)}
 	def.shapeFg = def.fg
 	var styles []struct {
@@ -776,7 +788,7 @@ func (v *view) extendPadding(p *ui.Painter, r ui.Rect, ox, oy, cw, ch float32) {
 		}
 		return x0, x1
 	}
-	for y := range v.lines {
+	for y := v.top; y < len(v.lines); y++ {
 		line := &v.lines[y]
 		if !extends(line) || len(line.bgs) == 0 {
 			continue
@@ -801,8 +813,8 @@ func (v *view) extendPadding(p *ui.Painter, r ui.Rect, ox, oy, cw, ch float32) {
 			p.Fill(ui.Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}, b.c, 0)
 		}
 	}
-	vertical(&v.lines[0], r.Y, oy)
-	vertical(&v.lines[len(v.lines)-1], oy+float32(len(v.lines))*ch, r.Y+r.H)
+	vertical(&v.lines[v.top], r.Y, oy)
+	vertical(&v.lines[len(v.lines)-1], oy+float32(len(v.lines)-v.top)*ch, r.Y+r.H)
 }
 
 // drawText draws the glyphs, drawn characters and lines of a row, in their
