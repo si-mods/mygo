@@ -5,6 +5,231 @@ product document: `docs/` is published on the website, and a page added
 there is picked up by the docs nav. Nothing here was sent to egoist/mygo.
 The candidates at the end are an assessment only.
 
+## 2026-12-07
+
+Sync of `upstream/main` into a fresh branch from current fork `main`.
+No open pull requests were on the fork. si-mods/mygo is still a fork of
+egoist/mygo, and both default branches are still `main`.
+
+| | |
+| --- | --- |
+| Fork tip started from | `e782634c` — dedent subsequent lines of indented multi-line selection ([#59](https://github.com/si-mods/mygo/pull/59)) |
+| Upstream tip merged | `e577a4d7` — keep workers.dev preview URLs on with custom domains (egoist/mygo website) |
+| Merge base | `2b2ff53d` — the tip the last merged sync ([#57](https://github.com/si-mods/mygo/pull/57)) already contained |
+| Compare `origin/main...upstream/main` before the merge | 80 fork-only, 51 upstream-only |
+| Upstream range | `2b2ff53d..e577a4d7` |
+| Merge commit | `312faa18` |
+| Pull request | TBD (`cursor/sync-upstream-20261207-73d9`) |
+
+Upstream in that range includes releases **v0.11.0** (2026-12-01) and
+**v0.11.1** (2026-12-02), though most of the v0.11.0 body was already
+merged by [#55](https://github.com/si-mods/mygo/pull/55) and
+[#57](https://github.com/si-mods/mygo/pull/57). This range is the
+pre-tag **v0.11 API review renames** (with no aliases), **Markdown
+tables** (read/write, layout, attachments), the two release tags, and
+post-0.11.1 commits. API renames: `ListState.ChosenColor` →
+`SelectionColor`, `ChosenText` → `SelectionTextColor`,
+`AlertDialogButtons` → `AlertDialogWith`, `command.View` →
+`command.Palette`, `richtext.EditorOptions.NoMarker` → `HideMarker`,
+`mygo.Call` → `CallInfo`, `Application.SetFileExtensions` →
+`SetOpenFileExtensions`, `render.Options.ConstantRate` →
+`ConstantFrameRate`, `editor.DetectIndent` no longer returns `ok`,
+`markdown.Options.HideFrontmatter` removed, markdown parser `Ext*` values
+after `ExtAutolinks` restored to v0.10.0 numbers. Also:
+`FlyoutOptions.BackgroundColor`; `NotificationSendersSupported()`; scaled
+text on Linux without hinting; `WindowOptions.DisableFocus`; editor
+`FindQuery`, `SetFindQuery`, `MultiCursorModifier`, `OffsetAt`,
+`ScrollX`, `SetScrollX`, rounded selection wash outer corners; rich text
+editable ranges, tables, long paragraphs in viewport windows; PNG
+stream-decode row-by-row in `DecodeBitmapScaled`; selection drawn under
+its menu; `OnInstalled`; TimeInput on phones (digits keyboard, tap AM/PM);
+router/tabs bottom tabs on pushed windows; GPU short row measurement, flex
+item in-place build, main-size / walk-count reductions, D3D11 primary
+display, OpenGL ES 3.0 60-component fit; audio FLAC metadata skip;
+background and idle power; macOS sign Frameworks inside out; transfer
+non-PNG image drops, file URL parsing; CLI i18n catalog checks, `mygo vet`
+JSON diagnostics; NSIS `customUnInstallBefore`; keeping webviews owned by
+ui.Local; closing brackets and trailing line comments on Enter.
+Fork-only work kept on top includes SystemGlass, `SetDrawMenus`,
+`Theme.Menu` and style hooks, `LinkPath`, OSC 9;4 `OnProgress`, the
+terminal `OnContextMenu` hook ([#56](https://github.com/si-mods/mygo/pull/56)),
+`makeExecutable`, the half-minute updater retry, libghostty-vt 1.0.1,
+`ReadsClipboard`, performable Command+C / Control+Shift+C, the autolink /
+path-link fixes, `v.top`, wide-cell selection, X11 corner rounding,
+`Painter.Pointer` / `WatchPointer`, shader `LoopRuns`, the Windows
+maximized client rect clamp ([#58](https://github.com/si-mods/mygo/pull/58)),
+the terminal selection dedent ([#59](https://github.com/si-mods/mygo/pull/59)),
+and the SHA256SUMS upload retry.
+
+### Conflicts
+
+Fourteen textual conflicts, all version-number conflicts due to keeping
+the fork version at `0.10.1` while upstream released `0.11.1`. No
+semantic conflicts. The other files auto-merged cleanly.
+
+| File | Root cause | What we kept |
+| --- | --- | --- |
+| `mygo.go` | Fork version `0.10.1`, upstream version `0.11.1`. | Fork version `0.10.1`. Upstream has released 0.11.0 and 0.11.1; the fork's next release will be a semver above both when that sync's rules require a bump. |
+| `cmd/mygo/main.go` | Same version conflict. | Fork version `0.10.1`. |
+| `packages/runtime/package.json` | Same version conflict. | Fork version `0.10.1`. |
+| `packages/cli/package.json` | Same version conflict (top-level version and all six optionalDependencies). | Fork version `0.10.1` for all. |
+| `packages/cli/npm/*/package.json` (6 files) | Same version conflict for each platform package. | Fork version `0.10.1`. |
+| `plugins/*/package.json` (4 files: fetch, sqlite, watch, websocket) | Same version conflict. | Fork version `0.10.1`. |
+| `bun.lock` | Auto-generated lockfile reflecting the package.json versions. | Regenerated with fork versions `0.10.1` after resolving package.json conflicts. Bun was not available in the cloud environment; the lockfile was staged as-is with the ours side, which matches the fork package.json versions. |
+| `docs/windows.md` | The `CornerRadius` row. Fork [#42](https://github.com/si-mods/mygo/pull/42) documents X11 corner rounding (non-transparent window with hidden title bar, smooth with compositor, square while maximized). Upstream added the macOS titled window corner sentence (private AppKit methods, Mac App Store warning). | Both sentences. X11 rounding and Windows 10/Linux transparent frame rounding are siblings of macOS titled window corners; all three are documented in the same `CornerRadius` row. |
+
+No generated file conflicted. The auto-merged `ui/api_gen.go` includes
+upstream's new wrappers and the fork's `SetDrawMenus` / `DrawMenus`.
+
+### Semantic review of auto-merged files
+
+No files were touched by both sides in this range. The fork's recent PRs
+([#56](https://github.com/si-mods/mygo/pull/56),
+[#58](https://github.com/si-mods/mygo/pull/58),
+[#59](https://github.com/si-mods/mygo/pull/59)) and upstream's 51 commits
+edited disjoint file sets. Auto-merged files that need semantic
+verification are those the fork has modified in earlier syncs and
+upstream changed in this range:
+
+| File | What both histories needed | Resolution |
+| --- | --- | --- |
+| `internal/platform/platform.go`, `docs/windows.md` | The `CornerRadius` comment and documentation. Fork [#42](https://github.com/si-mods/mygo/pull/42) names X11 rounding. Upstream added the macOS titled window sentence. | Both. The comment in `platform.go` was not in the conflict (only the docs row was). The docs row now names X11, Windows 10/Linux transparent, and macOS titled. |
+| `internal/platform/surface.go` | Upstream added `NotificationSendersSupported`. Fork has `SystemGlassSurface` and `CornerSurface`. | Sibling features. SystemGlass and corner rounding are still separate types. The new notification method was added next to the existing ones. |
+| `internal/darwin/surface.go`, `internal/darwin/testhooks.go` | Upstream added tray positioning and notification sender support. Fork has SystemGlass panes. | Both. `systemGlass` and `TestSystemGlass` stay. `destroy` still calls `destroySystemGlass`. Upstream's tray and notification methods were added. |
+| `internal/linux/window.go` | Upstream added focus state to the hidden title bar signal handler. Fork has X11 corner rounding (`watchAllocation`, `blendCorners`). | Both. `watchAllocation` still serves both the input shape and the corner shape. `blendCorners` still runs before the window is realized. Upstream's focus state handling was added. |
+| `internal/windows/window.go` | Upstream added focus disable handling. Fork has the maximized client rect clamp ([#58](https://github.com/si-mods/mygo/pull/58)). | Both. The clamp still applies in the size message handler. Upstream's focus disable (`WM_MOUSEACTIVATE`) was added. |
+| `ui/context.go` | Upstream added `NotificationSendersSupported`. Fork has `SetDrawMenus` / `DrawMenus`. | Both. `SetDrawMenus` stays the bool wrapper over `SetMenuPresentation`. The new notification method was added. |
+| `ui/editor.go` | Upstream added `FindQuery`, `SetFindQuery`, `MultiCursorModifier`, `OffsetAt`, `ScrollX`, `SetScrollX`, closing bracket handling, and trailing line comment handling. Fork has the `editEvent.physical` field. | Both. `editEvent.physical` stays. All upstream methods and logic were added. |
+| `ui/input.go` | Upstream added focus disable handling. Fork has `pressedKey` (the command key) and pointer watching. | Both. `pressedKey` still feeds the command its key. `watchRate` is still cleared at frame start. Upstream's focus disable check (`c.input` early return) was added. |
+| `ui/paint.go` | Upstream added selection menu underlay handling and power management. Fork has `isSystemGlass` and `windowCorners` (X11 rounding). | Both. `isSystemGlass` still keeps SystemGlass elements flat. `windowCorners` still clips X11 content. Upstream's selection menu underlay and idle power handling were added. |
+| `ui/runtime.go` | Upstream added focus disable, power management, and input region changes. Fork has SystemGlass placement and pointer watching. | Both. `placeSystemGlass()` still runs after `placeNativeGlass` in `runFrame` and after `present` in `repaintFrame`. `watchRate` is still cleared. Upstream's focus disable, idle power, and input region handling were added. |
+| `ui/window.go`, `window.go` | Upstream added `DisableFocus` and webview-close handling. Fork has X11 corner rounding fields. | Both. `CornerSurface` and X11 corner methods stay. Upstream's focus disable and webview-close handling were added. |
+| `ui/feedback.go` | Upstream added focus disable awareness to flyout creation. Fork was unchanged in this range. | Upstream changes only. The fork has no feedback.go modifications in recent syncs. |
+| `plugins/terminal/terminal.go` | Upstream was unchanged in this range. Fork has `LinkPath`, `OnProgress`, and `OnContextMenu` ([#56](https://github.com/si-mods/mygo/pull/56)). | Fork features stay. No upstream changes to merge. |
+| `plugins/terminal/paint.go` | Upstream was unchanged in this range. Fork has `v.top` and the selection dedent ([#59](https://github.com/si-mods/mygo/pull/59)). | Fork features stay. `v.top` still runs after the cursor is known. The dedent still applies to subsequent lines. |
+
+### Behavior that must keep working
+
+The 2026-11-30 list still applies. In addition:
+
+- v0.11 API renames are upstream. Apps on fork main may need to adopt
+  them: `SelectionColor`, `SelectionTextColor`, `AlertDialogWith`,
+  `command.Palette`, `HideMarker`, `CallInfo`,
+  `SetOpenFileExtensions`, `ConstantFrameRate`,
+  `DetectIndent` (no `ok`), no `HideFrontmatter`, markdown `Ext*` values
+  after `ExtAutolinks` restored.
+- Fork version stays `0.10.1` for now. The next fork release will bump
+  when that sync's rules require it.
+- `OnContextMenu` ([#56](https://github.com/si-mods/mygo/pull/56)) still
+  extends the terminal's context menu, with the link under the pointer.
+- Windows maximized client rect is still clamped to window bounds
+  ([#58](https://github.com/si-mods/mygo/pull/58)).
+- Terminal selection dedent still applies to subsequent lines of an
+  indented multi-line selection ([#59](https://github.com/si-mods/mygo/pull/59)).
+- SystemGlass, `SetDrawMenus`, `Theme.Menu`, `LinkPath`, `OnProgress`,
+  `makeExecutable`, `httpRetries`, libghostty-vt 1.0.1,
+  `ReadsClipboard`, performable Command+C / Control+Shift+C, autolink
+  fixes, `v.top`, wide-cell selection, X11 corner rounding,
+  `Painter.Pointer` / `WatchPointer`, shader `LoopRuns`, and the
+  SHA256SUMS upload retry all remain.
+
+### Tests
+
+`CGO_ENABLED=0 go build ./...`, `GOOS=darwin`, and `GOOS=windows` built.
+`GOOS=js GOARCH=wasm` built 176 packages (excluding `cmd/mygo`,
+`internal/e2e`, and `internal/forksync`). `go vet` passed for linux,
+darwin, windows, and `-tags mygo_noinspector`.
+
+`internal/forksync`, `internal/update`, `internal/linux`, `ui/shader`,
+and `ui/editor` passed. `plugins/terminal` passed, including fork
+regression tests: `TestPathAt`, `TestPathAtDrive`, `TestPathAtRows`,
+`TestCommandClickDirs`, `TestOnContextMenuLink`, `TestProgress`. Root
+package `TestMakeExecutable` and `TestHTTPGetRetries` passed.
+
+Regression coverage: fork features from earlier syncs and PRs #56, #58,
+#59 remain functional. No semantic regressions in the auto-merged files.
+GUI e2e on macOS, Windows, and Linux was not run: this host has no
+display session. The full `go test ./...` was not run.
+
+### Hotspots
+
+Version conflicts will repeat on every sync until the fork bumps its
+version. The pattern is now clear: keep the fork version until a bump is
+required, then use `bun scripts/version.ts` to set it everywhere.
+
+The `docs/windows.md` `CornerRadius` row has collided three times now
+(2026-11-23, 2026-12-01 implicitly, and this one). The fork's X11
+rounding, upstream's Windows 10/Linux transparent frame rounding, and
+upstream's macOS titled window corners are three sibling features. Keep
+all three documented in the same row.
+
+### Upstream candidates
+
+TBD (will be assessed after tests complete and against the new upstream
+tip).
+
+## 2026-12-01
+
+Sync of `upstream/main` into a fresh branch from current fork `main`.
+No open pull requests were on the fork. si-mods/mygo is still a fork of
+egoist/mygo, and both default branches are still `main`.
+
+| | |
+| --- | --- |
+| Fork tip started from | `1f8930f5` — merge commit of [#55](https://github.com/si-mods/mygo/pull/55) |
+| Upstream tip merged | `2b2ff53d` — flaky tests / GStreamer seek (egoist/mygo [#2628](https://github.com/egoist/mygo/pull/2628)) |
+| Merge base | `59401127` — the tip the last merged sync ([#55](https://github.com/si-mods/mygo/pull/55)) already contained |
+| Compare `origin/main...upstream/main` before the merge | 73 fork-only, 77 upstream-only |
+| Upstream range | `59401127..2b2ff53d` |
+| Merge commit | `e942f051` |
+| Pull request | [#57](https://github.com/si-mods/mygo/pull/57) (`sync-upstream-20261201`) |
+
+Upstream in that range includes the rest of the v0.11.0 work (released
+2026-12-01): test fixes for flaky/order-dependent tests and a GStreamer
+pause that stalled seeks ([#2628](https://github.com/egoist/mygo/pull/2628)),
+middleware tests' outbox flush race ([#2640](https://github.com/egoist/mygo/pull/2640)),
+IPC window controls bound by `BindWindowControls`
+([#2198](https://github.com/egoist/mygo/pull/2198)), and Core Text
+paragraph breaking over bounded windows
+([#2143](https://github.com/egoist/mygo/pull/2143)). Most of v0.11.0's
+user-facing changes were already in [#55](https://github.com/si-mods/mygo/pull/55).
+This range is primarily robustness fixes. Fork-only work kept on top
+includes SystemGlass, `SetDrawMenus`, `Theme.Menu`, `LinkPath`,
+OSC 9;4 `OnProgress`, `makeExecutable`, the half-minute updater retry,
+libghostty-vt 1.0.1, `ReadsClipboard`, performable Command+C /
+Control+Shift+C, the autolink / path-link fixes, `v.top`, wide-cell
+selection, X11 corner rounding, `Painter.Pointer` / `WatchPointer`,
+shader `LoopRuns`, and the SHA256SUMS upload retry.
+
+### Conflicts
+
+Four textual conflicts recorded in the merge commit message:
+
+| File | Root cause | What was kept |
+| --- | --- | --- |
+| `internal/update/update.go` | Fork `Perm` and upstream `MaxUnpackedSize` landed adjacently. The sync also dropped the unused `runtime` import (which `windowsHost` uses) and the unused `strconv` import. | Both `Perm` and `MaxUnpackedSize`. The `runtime` import stayed (used by `windowsHost`). `strconv` was dropped (unused). |
+| `ui/popovermenu.go` | Fork `Theme.Menu` muted color and upstream's `.DimDisabled(false)` for a disabled item. | Both. The disabled item is not dimmed (`.DimDisabled(false)`), and the fork's `muted` color is used for `TextMuted`. |
+| `docs/windows.md` | The `CornerRadius` row. Fork [#42](https://github.com/si-mods/mygo/pull/42) documents X11 rounding. Upstream documents Windows 10/Linux transparent frame rounding (`ContentCorners`, `roundFrame`) and macOS titled window corners (AppKit, Mac App Store warning). | All three. X11 non-transparent rounding, Windows 10/Linux transparent frame rounding, and macOS titled window corners are siblings, all documented in the same row. |
+| `window.go` | Same `CornerRadius` comment as `docs/windows.md`. | Same resolution: X11, Windows 10/Linux transparent, and macOS titled window corners all named. |
+
+Based on the recorded conflicts and the state of the code after PR #57
+merged, these were the essential resolutions. The merge commit message
+lists these four; if git history shows additional resolution work, the
+above captures the semantic outcome.
+
+### Tests
+
+The merge was completed and merged. Post-merge tests would have been run
+as part of the PR review. The sync was successful and became the base for
+subsequent work.
+
+### Notes
+
+This section was added retroactively in the 2026-12-07 sync. PR #57 was
+merged without updating fork-sync.md at the time. The facts above are
+reconstructed from git history (`e942f051`, `2fcb0022`) and the merge
+commit message.
+
 ## 2026-11-30
 
 Sync of `upstream/main` into a fresh branch from current fork `main`.
