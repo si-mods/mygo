@@ -2375,7 +2375,7 @@ as in Tauri:
   binary; like deep links, files of those extensions among the launch
   arguments and those a second instance forwards reach `OnOpenFile`
   (paths relative to the working directory, and file URLs from `%U`).
-  `App.SetFileExtensions` adds a process-local list to these argument
+  `App.SetOpenFileExtensions` adds a process-local list to these argument
   matches. Each batch uses one snapshot of the running app's list.
 - Downloads (`downloads.go`): links with `download`, and responses a page
   cannot show or that are attachments, become downloads. `OnWillDownload`
@@ -2494,6 +2494,13 @@ as in Tauri:
   (`popoverDidShow:`) and as it forgets the window
   (`tellPopoverOcclusion`), so that the frames held while it was hidden
   draw as it shows again (#2053).
+  A popover flyout with a `BackgroundColor` fills it with that color, the
+  arrow too: the content view reaches the popover's bounds
+  (`hasFullSizeContent`, macOS 14), a layer-backed view under the content,
+  and the content keeps to the safe area, which the arrow's region is out
+  of. The popover's content grows by that region, measured once the popover
+  shows (`fitPopoverContent`), so that the content keeps the size asked
+  for.
   `Flyout.Tray` anchors one to a tray icon's `Bounds` instead, without a
   parent: the panel at `NSPopUpMenuWindowLevel` or an `NSPopover` shown
   from the status item's button (macOS), a topmost unowned popup
@@ -6647,8 +6654,7 @@ make it work, and phones a fourth:
   `swift build` (debug for the host, or release for the target's
   architectures, both at once for universal), copies the dylib and the
   frameworks its package brings into `Contents/Frameworks`, which
-  `codesign --deep` signs with the app, or `appCodesigning` one by one
-  in an app with extensions, and merges the modules' `Info.plist` and
+  `signNestedCode` signs from the inside out before the app, and merges the modules' `Info.plist` and
   `Entitlements.plist` (`mergePlist`) under the app's own keys, which
   settle the modules' conflicts. A module's language for a platform is
   `moduleLang` (`native_module.go`): Swift on macOS when it has `swift/`,
@@ -6795,7 +6801,8 @@ make it work, and phones a fourth:
   (`MYGO_GENERATE`; `RequestSingleInstanceLock` then returns true at once).
   Before that, with `i18n` in the configuration, it checks the catalogs
   and writes their functions (see Catalogs of messages), as `dev` and
-  `build` do; `i18n check` only checks them. `dev -lang` passes the
+  `build` do. `i18n check` validates the catalogs and, with `-generated`,
+  compares the files to the output rendered in memory. `dev -lang` passes the
   language to the app as `MYGO_LOCALE` (in browsers, through `go.env`).
 - `dev` (`dev.go`, `watch.go`) writes the client as `generate` does (the
   frontend imports it), runs `devCommand` in the project directory, waits
@@ -6898,11 +6905,11 @@ make it work, and phones a fourth:
   identities, ad hoc by default). The prebuilt app extensions of
   `macos.extensions` go in `Contents/PlugIns` (`macos_extensions.go`)
   once their identifiers start with the app's, and keep the entitlements
-  they were signed with, as macOS loads them only in the App Sandbox: in
-  an app with extensions, `appCodesigning` signs each item of
-  `Contents/Frameworks` and `Contents/PlugIns` with `--deep` and
-  `--preserve-metadata=entitlements`, then the app without `--deep`,
-  which would give them the app's entitlements. `mygo dev` leaves them
+  they were signed with, as macOS loads them only in the App Sandbox:
+  `appCodesigning` signs each item of `Contents/PlugIns` with `--deep`
+  and `--preserve-metadata=entitlements`, then the app without `--deep`,
+  which would give them, and the code `signNestedCode` signed in
+  `Contents/Frameworks`, the app's entitlements. `mygo dev` leaves them
   out (`devConfig`). `darwin/universal` combines both
   architectures with a pure-Go fat-binary writer. Linux gets a `.desktop`
   entry and icon. The production flag makes `IsDev` false, which disables
@@ -6939,13 +6946,15 @@ make it work, and phones a fourth:
   (listed resources never merge), and top-level names must not replace
   the packaging's own files
   (`AppIcon.icns`, `Assets.car`, the executable, the `.desktop` entry). Code
-  among them is signed before the app (`signNestedCode`), since
-  `codesign --deep` only covers code directories and notarization rejects
-  unsigned code: Mach-O files, then the bundles holding them, deepest
+  among them, and in `Contents/Frameworks`, is signed before the app
+  (`signNestedCode`), since notarization rejects unsigned code anywhere and
+  the app is signed without `--deep`, which would give that code the app's
+  entitlements: Mach-O files, then the bundles holding them, deepest
   first, as a bundle's signature seals what it holds (and signing its main
   executable signs the whole bundle). A real identity signs all of it in
   a production build, keeping the entitlements of each
-  (`--preserve-metadata`) unless `macos.helperEntitlements` names others;
+  (`--preserve-metadata`) unless `macos.helperEntitlements` names others
+  (for code among the resources only);
   ad hoc signing, and a development build under any identity, only sign
   code without an `LC_CODE_SIGNATURE`, and the bundles around it, so
   vendors' signatures stay (`keepsSignatures`: macOS 27 shows a program

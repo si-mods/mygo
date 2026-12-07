@@ -13,8 +13,9 @@ import (
 // Emphasized reports whether the List, Table or Outline using s shows its
 // chosen rows and cells in the accent, with the accent's text color: while
 // it has the focus, or a menu or popover opened from it does, and always
-// with KeepAccent or a ChosenColor (which they show in, with ChosenText);
-// otherwise they show in gray, with the text's own color.
+// with KeepAccent or a SelectionColor (which they show in, with
+// SelectionTextColor); otherwise they show in gray, with the text's own
+// color.
 // It has the same lifetime as Focused. Builders of cells, of an Outline's
 // items and of rows given to List as a function read it, with what tells
 // them they are chosen, for text of a color of its own to show on the
@@ -995,7 +996,7 @@ func AccordionItem(c *Context, title string, open *bool, fn func()) Element {
 // the frame Escape closes it, and -1 otherwise. An alert that must be
 // answered stays open by setting *open back to true on AlertDismissed.
 // Assistive technology sees an alert named by title and described by
-// message. AlertDialogButtons marks an action that deletes data as
+// message. AlertDialogWith marks an action that deletes data as
 // destructive.
 //
 //	switch ui.AlertDialog(c, &app.asking, "Save changes?", "Your changes are lost if you don't save them.", "Don't Save", "Save") {
@@ -1010,23 +1011,23 @@ func AlertDialog(c *Context, open *bool, title string, message string, buttons .
 	return coreAlertDialog(_ctx, open, title, message, buttons...)
 }
 
-// AlertDialogButtons shows an alert as AlertDialog does, with buttons
+// AlertDialogWith shows an alert as AlertDialog does, with buttons
 // that may be destructive: the default, in the accent color, with the
 // focus, which Enter clicks, is the last button that is not, as Cancel
 // beside Delete, and an alert with only destructive buttons has none, the
 // alert holding the focus.
 //
-//	switch ui.AlertDialogButtons(c, &app.asking, "Delete “Notes”?", "You can't undo this.",
+//	switch ui.AlertDialogWith(c, &app.asking, "Delete “Notes”?", "You can't undo this.",
 //		ui.AlertButton{Label: "Cancel"}, ui.AlertButton{Label: "Delete", Destructive: true}) {
 //	case 1:
 //		app.delete()
 //	}
-func AlertDialogButtons(c *Context, open *bool, title string, message string, buttons ...AlertButton) int {
+func AlertDialogWith(c *Context, open *bool, title string, message string, buttons ...AlertButton) int {
 	_ctx := c.build()
 	if _ctx == nil {
 		return 0
 	}
-	return coreAlertDialogButtons(_ctx, open, title, message, buttons...)
+	return coreAlertDialogWith(_ctx, open, title, message, buttons...)
 }
 
 // Autocomplete creates a text input editing *value, which suggests below
@@ -3373,6 +3374,10 @@ func View(view func(c *Context)) *Content {
 // the element had the focus, which the shortcuts around it and the
 // window's see. Its background and border paint around the page, which
 // its opacity fades, and assistive technology finds the page inside it.
+//
+// To close a *mygo.WebView when its owning element goes, make it in a
+// Local initializer on that element. Keeping the owner built with
+// Hidden(true) hides the web view and keeps its page.
 func WebView(c *Context, v NativeWebView) Element {
 	_ctx := c.build()
 	if _ctx == nil {
@@ -8739,10 +8744,14 @@ func (_handle Element) TextColor(c Color) Element {
 // TextRanges styles runs of a text input's text, in the frames that call
 // it. Ranges may overlap and nest, as the attributes of an attributed
 // string do: where they do, each of Color and Weight is that of the last
-// range given that sets it, across the calls of the frame. They follow the
-// text as it is: an app that finds them in the text finds them again as it
-// changes. A password shows none; an input method's composition shows
-// unstyled between them.
+// range given that sets it. The box (background, border, radius and
+// padding) comes from the last range with a fill, border or padding, and
+// each range draws its box as one, whatever colors and weights other
+// ranges give its runes, as a CSS inline box with box-decoration-break:
+// slice; ranges side by side draw a box each. They follow the text as it
+// is: an app that finds them in the text finds them again as it changes.
+// A password shows none. An input method's composition shows unstyled
+// between them, or inside a box when it is inside the box's range.
 func (_handle Element) TextRanges(ranges ...TextRange) Element {
 	_node := _handle.node()
 	if _node == nil {
