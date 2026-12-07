@@ -19,6 +19,16 @@ func Render(view func(), width, height int, scale float32) *image.RGBA {
 	e.width, e.height, e.scale = float32(width), float32(height), scale
 	e.mount(view)
 	e.frame(h.clock)
+	for range 4 {
+		p := h.takePosted()
+		if len(p) == 0 {
+			break
+		}
+		for _, fn := range p {
+			e.handle(fn)
+		}
+		e.frame(h.clock)
+	}
 	s := h.last
 	if s == nil {
 		return image.NewRGBA(image.Rect(0, 0, 0, 0))
