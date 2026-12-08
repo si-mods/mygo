@@ -26,6 +26,15 @@ func (s Services) Invalidate() {
 		rt.host.invalidate()
 	}
 }
+
+// SkipInputFrame tells the engine that the input event currently being
+// delivered to HandleInput changed nothing visible, so it does not schedule
+// a frame for that event alone.
+func (s Services) SkipInputFrame() {
+	if rt := s.owner.Value(); rt != nil && rt.inDeliver {
+		rt.skipInputFrame = true
+	}
+}
 func (s Services) ReadClipboard() string {
 	if rt := s.owner.Value(); rt != nil && !rt.closed {
 		return rt.host.readClipboard()
