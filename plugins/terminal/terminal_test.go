@@ -3674,10 +3674,15 @@ func TestCommandKeySent(t *testing.T) {
 	if keyDown(ui.KeyC) || keyUp(ui.KeyC) {
 		t.Error("the view took Command+C, which sent nothing")
 	}
-	// The menu's Copy is the view's whatever its key did.
-	if !v.Command("copy", true) {
-		t.Error("the view left the Copy command")
+	// The menu's Copy is disabled without a selection unless triggered by Command+C.
+	if v.Command("copy", false) {
+		t.Error("the view enabled Copy without a selection")
 	}
+	tt.HoldModifiers(ui.Super)
+	if !v.Command("copy", true) {
+		t.Error("the view left Command+C's Copy command")
+	}
+	tt.HoldModifiers(0)
 	if got := conn.take(term); got != "" {
 		t.Errorf("Command+C sent %q", got)
 	}
