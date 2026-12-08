@@ -162,6 +162,11 @@ type Options struct {
 	// right-click-action: show the context menu when zero. A program that
 	// takes the mouse gets the click instead, unless Shift is held.
 	RightClick RightClickAction
+	// NoMouseReporting disables reporting pointer and wheel events to
+	// programs that ask for them, as Ghostty's mouse-reporting = false:
+	// dragging selects text and the wheel scrolls without holding Shift.
+	// SetMouseReporting and ToggleMouseReporting change it.
+	NoMouseReporting bool
 	// NoClipboardWrite keeps programs from writing to the clipboard (OSC
 	// 52, OSC 5522), as Ghostty's clipboard-write = deny. Writes go
 	// through unless it is set; reads are governed by ClipboardRead.
@@ -1079,6 +1084,39 @@ func (t *Terminal) SetCopyOnSelect(c CopyOnSelect) {
 	t.mu.Lock()
 	t.opts.CopyOnSelect = c
 	t.mu.Unlock()
+}
+
+// MouseReporting reports whether pointer and wheel events go to a program
+// that asked for them.
+func (t *Terminal) MouseReporting() bool {
+	t.mu.Lock()
+	on := !t.opts.NoMouseReporting
+	t.mu.Unlock()
+	return on
+}
+
+// SetMouseReporting sets whether pointer and wheel events go to a program
+// that asked for them, as Options.NoMouseReporting.
+func (t *Terminal) SetMouseReporting(on bool) {
+	t.mu.Lock()
+	changed := t.opts.NoMouseReporting == on
+	t.opts.NoMouseReporting = !on
+	t.mu.Unlock()
+	if changed {
+		t.redraw()
+	}
+}
+
+// ToggleMouseReporting flips whether pointer and wheel events go to a
+// program that asked for them, as Ghostty's toggle_mouse_reporting, and
+// reports the new state.
+func (t *Terminal) ToggleMouseReporting() bool {
+	t.mu.Lock()
+	t.opts.NoMouseReporting = !t.opts.NoMouseReporting
+	on := !t.opts.NoMouseReporting
+	t.mu.Unlock()
+	t.redraw()
+	return on
 }
 
 // SetScrollMultiplier changes how far the wheel and the touchpad scroll,
