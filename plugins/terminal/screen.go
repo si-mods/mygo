@@ -417,8 +417,8 @@ func (t *Terminal) RenderImage(scale float32) (*image.RGBA, bool) {
 		t.mu.Unlock()
 		return nil, false
 	}
-	cellW := max(int(math.Ceil(float64(adv*fk.cellWidth*scale-0.05))), 1)
-	cellH := max(int(math.Ceil(float64((m.Ascent+m.Descent+m.LineGap)*fk.lineHeight*scale-0.05))), 1)
+	cellW := max(int(math.Round(float64(adv*fk.cellWidth*scale))), 1)
+	cellH := max(int(math.Round(float64((m.Ascent+m.Descent+m.LineGap)*fk.lineHeight*scale))), 1)
 	ox, oy := int(math.Round(float64(px*scale))), int(math.Round(float64(py*scale)))
 	pixW := cols*cellW + 2*ox
 	pixH := rows*cellH + 2*oy

@@ -1532,10 +1532,19 @@ func TestFont(t *testing.T) {
 		t.Errorf("weight 700 has ink %d, 400 %d", bold, ink)
 	}
 	_, _, thick := render(Font{Thicken: true})
-	if runtime.GOOS == "darwin" && thick < ink*103/100 {
-		t.Errorf("thickened text has ink %d, else %d", thick, ink)
-	} else if runtime.GOOS != "darwin" && thick != ink {
-		t.Errorf("thickening changed text off macOS: ink %d, else %d", thick, ink)
+	switch runtime.GOOS {
+	case "darwin":
+		if thick < ink*103/100 {
+			t.Errorf("thickened text has ink %d, else %d", thick, ink)
+		}
+	case "windows":
+		if thick <= ink {
+			t.Errorf("thickened text has ink %d, else %d", thick, ink)
+		}
+	default:
+		if thick != ink {
+			t.Errorf("thickening changed text off macOS and Windows: ink %d, else %d", thick, ink)
+		}
 	}
 	if got := featureList([]string{"-calt", "+ss01", " cv05=2 ", "liga=0", ""}); got != "calt=0,ss01,cv05=2,liga=0" {
 		t.Errorf("features are %q", got)

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"math"
+	"runtime"
 
 	"github.com/egoist/mygo/internal/scene"
 	"github.com/egoist/mygo/internal/text"
@@ -23,11 +24,16 @@ type Font struct {
 	Lang string
 	// Thicken draws the glyphs with a thicker stroke, as Ghostty's
 	// font-thicken: on macOS, with Core Text's font smoothing at its
-	// strongest. It changes nothing elsewhere.
+	// strongest; on Windows, it applies a contrast boost (scene.ThinBoost)
+	// to non-color glyphs for both light and dark text. It changes nothing
+	// elsewhere.
 	Thicken bool
 	// Antialiased draws the glyphs without font smoothing, thinner, on
 	// macOS. It changes nothing elsewhere.
 	Antialiased bool
+	// Grayscale draws glyphs with grayscale antialiasing instead of subpixel
+	// (ClearType) antialiasing on opaque backgrounds.
+	Grayscale bool
 }
 
 func (f Font) style() text.Style {
@@ -59,9 +65,9 @@ type Glyph struct {
 	// RTL marks a glyph of a right-to-left run.
 	RTL bool
 
-	thick, flat bool
-	id          uint32
-	font        *text.Font
+	thick, flat, gray bool
+	id                uint32
+	font              *text.Font
 	// y is how far below the baseline shaping put the glyph, as a mark
 	// above or below its base: negative above.
 	y float32
@@ -78,7 +84,7 @@ func Shape(s string, f Font) []Glyph {
 	for _, line := range l.Lines {
 		for _, g := range line.Glyphs {
 			out = append(out, Glyph{Cluster: g.Cluster, Runes: g.Runes, X: line.X + g.X, Advance: g.Advance, RTL: g.RTL,
-				font: g.Font, id: g.ID, thick: f.Thicken, flat: f.Antialiased, y: g.Y - line.Baseline})
+				font: g.Font, id: g.ID, thick: f.Thicken, flat: f.Antialiased, gray: f.Grayscale, y: g.Y - line.Baseline})
 		}
 	}
 	return out
@@ -121,7 +127,7 @@ func (p *Painter) Glyphs(glyphs []Glyph, x, y float32, c style.Color) {
 		} else if g.flat {
 			sh = text.Flat
 		}
-		gi := sys.Glyph(g.font, g.id, s, pen, sh, p.lcd(), gs.hint())
+		gi := sys.Glyph(g.font, g.id, s, pen, sh, p.lcd() && !g.gray, gs.hint())
 		if !gi.OK {
 			continue
 		}
@@ -129,10 +135,11 @@ func (p *Painter) Glyphs(glyphs []Glyph, x, y float32, c style.Color) {
 		if g.y != 0 {
 			gb = sys.Baseline((y+g.y)*s + gs.dy)
 		}
+		thin := gi.Thin || (runtime.GOOS == "windows" && g.thick && !gi.Colored)
 		p.s.Glyphs = append(p.s.Glyphs, scene.Glyph{
 			X: float32(math.Floor(float64(pen))) + gi.Left, Y: gb + gi.Top, W: float32(gi.W), H: float32(gi.H),
 			U: gi.X, V: gi.Y, UW: gi.W, VH: gi.H,
-			Color: gc, Colored: gi.Colored, Subpixel: gi.Subpixel, Thin: gi.Thin,
+			Color: gc, Colored: gi.Colored, Subpixel: gi.Subpixel, Thin: thin,
 		})
 	}
 	if end := int32(len(p.s.Glyphs)); end > start {

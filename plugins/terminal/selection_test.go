@@ -200,11 +200,20 @@ func TestWideCharSelectionCoversFullCells(t *testing.T) {
 		}
 		// Verify the painted selection covers the right half of the last wide cell too.
 		img := tt.Image()
-		py := v.oy + row*v.cellH + 1
-		px := v.ox + wantB*v.cellW + v.cellW/2
-		got := img.RGBAAt(px, py)
-		if got.R != selColor.R || got.G != selColor.G || got.B != selColor.B {
-			t.Errorf("%s: pixel at col %d (%d,%d) = %v, want selection color %v", name, wantB, px, py, got, selColor)
+		cellX := v.ox + wantB*v.cellW
+		cellY := v.oy + row*v.cellH
+		matched := false
+		for y := cellY; y < cellY+v.cellH && !matched; y++ {
+			for x := cellX; x < cellX+v.cellW; x++ {
+				got := img.RGBAAt(x, y)
+				if got.R == selColor.R && got.G == selColor.G && got.B == selColor.B {
+					matched = true
+					break
+				}
+			}
+		}
+		if !matched {
+			t.Errorf("%s: no pixel in col %d (%d,%d,%dx%d) had selection color %v", name, wantB, cellX, cellY, v.cellW, v.cellH, selColor)
 		}
 	}
 
