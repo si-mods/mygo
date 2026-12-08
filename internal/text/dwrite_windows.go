@@ -393,7 +393,7 @@ func utf16z(s string) []uint16 {
 // dwGeneric are the families the generic families stand for, best first.
 var dwGeneric = map[string][]string{
 	"system-ui":  {"Segoe UI Variable Text", "Segoe UI", "Tahoma", "Arial"},
-	"sans-serif": {"Segoe UI Variable Text", "Segoe UI", "Arial"},
+	"sans-serif": {"Segoe UI", "Arial"},
 	"serif":      {"Times New Roman", "Cambria", "Georgia"},
 	"monospace":  {"Cascadia Mono", "Consolas", "Courier New"},
 }
@@ -1656,9 +1656,9 @@ func (e *dwrite) mode(f *Font, scale float32, subpixel bool) (mode, gridFit uint
 }
 
 // positions are those DirectWrite rasterizes glyphs at in their rendering
-// mode, the nearest to the pen: six a pixel for ClearType, eight in
-// natural, four in natural symmetric and two in downsampled rendering, and
-// whole pixels in aliased and GDI rendering.
+// mode, the nearest to the pen: six a pixel for ClearType, four in natural
+// symmetric and two in downsampled rendering, and whole pixels in aliased
+// and GDI rendering.
 func (e *dwrite) positions(f *Font, scale float32, subpixel bool) (int, bool) {
 	e.settings()
 	subpixel = subpixel && e.clearType
@@ -1668,8 +1668,6 @@ func (e *dwrite) positions(f *Font, scale float32, subpixel bool) (int, bool) {
 		return 1, true
 	case subpixel:
 		return 6, true
-	case mode == renderingModeNatural:
-		return 8, true
 	case mode == renderingModeDownsampled:
 		return 2, true
 	}
