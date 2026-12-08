@@ -49,6 +49,9 @@ const (
 	ActionScrollPageDown
 	ActionScrollToTop
 	ActionScrollToBottom
+	// ActionToggleMouseReporting toggles whether pointer and wheel events
+	// go to a program that asked for them, as toggle_mouse_reporting.
+	ActionToggleMouseReporting
 )
 
 // Keybind binds a key, with exactly Mods held, to an action, as a line of

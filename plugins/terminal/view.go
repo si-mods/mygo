@@ -108,6 +108,13 @@ type ptrEvent struct {
 	mods   ui.Modifiers
 }
 
+// mouseTracked reports whether the program currently receives pointer and
+// wheel events: it asked for them and mouse reporting is enabled. t.mu is
+// held.
+func (v *view) mouseTracked() bool {
+	return v.t.term != nil && !v.t.opts.NoMouseReporting && v.t.term.MouseTracking()
+}
+
 // pointerShape is the pointer over the grid, as Ghostty shows it: the
 // shape the program asked for (OSC 22), the I-beam until it asks; the
 // arrow once it takes the mouse, and the I-beam again once it leaves it,
@@ -115,7 +122,7 @@ type ptrEvent struct {
 // program that takes the mouse, as Shift selects then.
 func (v *view) pointerShape(term *vt.Terminal, mods ui.Modifiers) style.CursorShape {
 	asked := term.MouseShape()
-	if tracking := term.MouseTracking(); tracking != v.tracking {
+	if tracking := v.mouseTracked(); tracking != v.tracking {
 		v.tracking, v.modeOSC, v.modeShape = tracking, asked, shapeText
 		if tracking {
 			v.modeShape = shapeDefault
@@ -1400,6 +1407,9 @@ func (v *view) perform(b Keybind) bool {
 		return true
 	case ActionScrollPageUp, ActionScrollPageDown, ActionScrollToTop, ActionScrollToBottom:
 		return v.scrollBack(a)
+	case ActionToggleMouseReporting:
+		v.t.ToggleMouseReporting()
+		return true
 	}
 	return false
 }
@@ -1798,9 +1808,21 @@ func (v *view) pointerEvent(ev ptrEvent) bool {
 		v.linkPress = true
 		return true
 	}
-	tracking := t.term.MouseTracking() && ev.mods&ui.Shift == 0
-	if tracking && !v.selecting || v.reporting {
+	tracking := v.mouseTracked() && ev.mods&ui.Shift == 0
+	if tracking && !v.selecting || v.reporting && !t.opts.NoMouseReporting {
+		if ev.kind == ui.PointerPress && ev.button == 0 {
+			if _, ok := t.term.SelectionText(); ok {
+				t.term.SetSelection(nil)
+				if v.gesture != nil {
+					v.gesture.Reset(t.term)
+				}
+				v.invalidate()
+			}
+		}
 		return v.report(ev)
+	}
+	if v.reporting && t.opts.NoMouseReporting {
+		v.reporting = false
 	}
 	if v.gesture == nil {
 		g, err := vt.NewGesture(uint64(500*time.Millisecond), 5*float64(v.scale))
@@ -2402,7 +2424,7 @@ func (v *view) scroll(ev ui.ScrollEvent) bool {
 // wheelTracked reports whether the program takes the wheel as the mouse:
 // Shift keeps it for the terminal. t.mu held.
 func (v *view) wheelTracked(mods ui.Modifiers) bool {
-	return v.t.term.MouseTracking() && mods&ui.Shift == 0
+	return v.mouseTracked() && mods&ui.Shift == 0
 }
 
 // wheelArrows reports whether a full-screen program takes the wheel as

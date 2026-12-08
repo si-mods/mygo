@@ -345,3 +345,152 @@ func TestSelectionDedentIndentedBlock(t *testing.T) {
 		t.Errorf("col-0 drag copied %q, want %q", got, want)
 	}
 }
+
+func TestPlainClickClearsSelectionUnderMouseTracking(t *testing.T) {
+	loadLib(t)
+	p := newPipe()
+	term, err := New(Options{Conn: p, CopyOnSelect: CopyOnSelectClipboard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	term.Feed([]byte("hello world\x1b[?1002h\x1b[?1006h"))
+	tt := newTester(func() { show(term) }, 400, 200)
+
+	// Shift+drag selects "hello" while mouse tracking is active.
+	x0, y := cellCenter(term, 0, 0)
+	x1, _ := cellCenter(term, 4, 0)
+	tt.HoldModifiers(ui.Shift)
+	tt.Press(x0-2, y)
+	tt.Move(x1+2, y)
+	tt.Release(x1+2, y)
+	tt.HoldModifiers(0)
+	if got := tt.Clipboard(); got != "hello" {
+		t.Fatalf("Shift+drag copied %q, want %q", got, "hello")
+	}
+
+	// Releasing Shift and clicking anywhere clears the stuck selection
+	// and still forwards the click to the program.
+	cx, cy := cellCenter(term, 2, 1)
+	tt.ClickAt(cx, cy)
+	tt.Frame()
+	if got := p.take(term); !strings.Contains(got, "\x1b[<0;3;2M") || !strings.Contains(got, "\x1b[<0;3;2m") {
+		t.Errorf("plain click under mouse tracking sent %q, want press and release", got)
+	}
+	term.mu.Lock()
+	selText, hasSel := term.term.SelectionText()
+	term.mu.Unlock()
+	if hasSel || selText != "" {
+		t.Errorf("selection after plain click = (%q, %v), want cleared", selText, hasSel)
+	}
+
+	// A subsequent Shift+drag starts a fresh selection instead of extending.
+	tt.SetClipboard("")
+	x2, _ := cellCenter(term, 6, 0)
+	x3, _ := cellCenter(term, 10, 0)
+	tt.HoldModifiers(ui.Shift)
+	tt.Press(x2-2, y)
+	tt.Move(x3+2, y)
+	tt.Release(x3+2, y)
+	tt.HoldModifiers(0)
+	if got := tt.Clipboard(); got != "world" {
+		t.Errorf("second Shift+drag copied %q, want %q", got, "world")
+	}
+}
+
+func TestMouseReportingOptionAndToggle(t *testing.T) {
+	loadLib(t)
+	p := newPipe()
+	term, err := New(Options{
+		Conn:             p,
+		CopyOnSelect:     CopyOnSelectClipboard,
+		NoMouseReporting: true,
+		Keybinds: []Keybind{
+			{Mods: ui.Ctrl | ui.Shift, Key: ui.KeyM, Action: ActionToggleMouseReporting},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	if term.MouseReporting() {
+		t.Fatal("MouseReporting() = true with NoMouseReporting: true")
+	}
+	term.Feed([]byte("hello world\x1b[?1002h\x1b[?1006h"))
+	tt := newTester(func() { show(term) }, 400, 200)
+
+	// With mouse reporting disabled, plain drag selects text without Shift
+	// and sends nothing to the program; cursor stays I-beam.
+	x0, y := cellCenter(term, 0, 0)
+	x1, _ := cellCenter(term, 4, 0)
+	tt.Move(x0, y)
+	tt.Frame()
+	if got := tt.Cursor(); got != style.CursorText {
+		t.Errorf("cursor with mouse reporting off = %v, want CursorText", got)
+	}
+	tt.Press(x0-2, y)
+	tt.Move(x1+2, y)
+	tt.Release(x1+2, y)
+	if got := tt.Clipboard(); got != "hello" {
+		t.Errorf("plain drag with mouse reporting off copied %q, want %q", got, "hello")
+	}
+	if sent := p.take(term); sent != "" {
+		t.Errorf("mouse reporting off still sent %q", sent)
+	}
+
+	// Keybind toggles mouse reporting back on: plain drag goes to program
+	// and cursor becomes default arrow.
+	tt.Key(ui.Ctrl|ui.Shift, ui.KeyM)
+	tt.HoldModifiers(0)
+	tt.Frame()
+	if !term.MouseReporting() {
+		t.Fatal("ActionToggleMouseReporting did not enable mouse reporting")
+	}
+	if got := tt.Cursor(); got != style.CursorDefault {
+		t.Errorf("cursor with mouse reporting on = %v, want CursorDefault", got)
+	}
+	tt.SetClipboard("untouched")
+	tt.Press(x0-2, y)
+	tt.Move(x1+2, y)
+	tt.Release(x1+2, y)
+	if got := tt.Clipboard(); got != "untouched" {
+		t.Errorf("plain drag with mouse reporting on copied %q", got)
+	}
+	if sent := p.take(term); !strings.Contains(sent, "\x1b[<0;") {
+		t.Errorf("plain drag with mouse reporting on sent %q, want SGR report", sent)
+	}
+
+	// Toggle back off: plain drag selects again without Shift.
+	if on := term.ToggleMouseReporting(); on {
+		t.Fatal("ToggleMouseReporting() = true, want false")
+	}
+	tt.Move(x0, y)
+	tt.Frame()
+	if got := tt.Cursor(); got != style.CursorText {
+		t.Errorf("cursor after toggling off = %v, want CursorText", got)
+	}
+	x2, _ := cellCenter(term, 6, 0)
+	x3, _ := cellCenter(term, 10, 0)
+	tt.Press(x2-2, y)
+	tt.Move(x3+2, y)
+	tt.Release(x3+2, y)
+	if got := tt.Clipboard(); got != "world" {
+		t.Errorf("plain drag after toggling off copied %q, want %q", got, "world")
+	}
+	if sent := p.take(term); sent != "" {
+		t.Errorf("mouse reporting toggled off still sent %q", sent)
+	}
+
+	// Wheel with mouse reporting off sends no mouse wheel report; with it
+	// back on, wheel reports to the program.
+	tt.Wheel(x0, y, 0, -40)
+	if sent := p.take(term); sent != "" {
+		t.Errorf("wheel with mouse reporting off sent %q", sent)
+	}
+	term.SetMouseReporting(true)
+	tt.Frame()
+	tt.Wheel(x0, y, 0, -40)
+	if sent := p.take(term); !strings.Contains(sent, "\x1b[<64;") {
+		t.Errorf("wheel with mouse reporting on sent %q, want SGR wheel up", sent)
+	}
+}
