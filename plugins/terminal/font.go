@@ -96,6 +96,9 @@ func (f *Font) key(scale float32) fontKey {
 	if k.lineHeight <= 0 {
 		k.lineHeight = 1
 	}
+	if k.antialiasing > AntialiasingClearType {
+		k.antialiasing = AntialiasingDefault
+	}
 	return k
 }
 

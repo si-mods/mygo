@@ -27,32 +27,14 @@ func TestSharpnessWholePixelSnap(t *testing.T) {
 		}
 	}
 
-	// Drive shapeRun directly across scales and cell widths that create
-	// exact 0.5px and 0.6px centering remainders before snapping.
+	// Drive shapeRun directly across scales and synthetic advances that create
+	// exact 0.5px and 0.6px centering remainders before snapping. Using v.shaped
+	// cache entries keeps the remainders exact across all platforms (including
+	// Linux Pango, which quantizes real font advances to whole DIPs).
 	for _, scale := range []float32{1.0, 1.25, 1.5} {
-		f := ui.Font{Family: "MyGo Sharpness Sans", Size: 14}
-		shaped := ui.Shape("i", f)
-		if len(shaped) != 1 {
-			t.Fatalf("expected 1 glyph for 'i', got %d", len(shaped))
-		}
-		advPx := shaped[0].Advance * scale
 		for _, targetRem := range []float32{0.5, 0.6} {
-			// Want (room - adv) / 2 * scale == targetRem => cellW_px = advPx + 2*targetRem.
-			// Adjust font Size slightly if needed so cellW is an integer and remainder is exact.
-			cellW := int(math.Round(float64(advPx + 2*targetRem)))
-			// Solve sizeFactor so shaped advance at f.Size*sizeFactor equals (cellW - 2*targetRem)/scale.
-			wantAdvPx := float32(cellW) - 2*targetRem
-			if wantAdvPx <= 1 {
-				cellW += 2
-				wantAdvPx = float32(cellW) - 2*targetRem
-			}
-			fScaled := f
-			fScaled.Size = f.Size * (wantAdvPx / advPx)
-			reShaped := ui.Shape("i", fScaled)
-			gotRem := (float32(cellW)/scale - reShaped[0].Advance) / 2 * scale
-			if math.Abs(float64(gotRem-targetRem)) > 0.05 {
-				t.Fatalf("scale %g: constructed remainder %.4f, want near %.2f", scale, gotRem, targetRem)
-			}
+			cellW := int(math.Round(float64(11 * scale)))
+			wantAdv := (float32(cellW) - 2*targetRem) / scale
 
 			var v view
 			v.scale = scale
@@ -60,20 +42,35 @@ func TestSharpnessWholePixelSnap(t *testing.T) {
 			v.fitW = cellW * 2
 			v.cellH = int(math.Ceil(float64(20 * scale)))
 			v.baseline = int(math.Round(float64(15 * scale)))
-			v.fonts[0] = fScaled
+			v.fonts[0] = ui.Font{Family: "MyGo Sharpness Sans", Size: 14}
 			v.shaped.init(64)
+
+			// Seed v.shaped for "ii" (narrow) and "W" (wide) with exact fractional advances.
+			narrowKey := append([]byte{0}, 0, 0, 0x80, 0x3f) // variant=0, scale=float32(1.0) LE (0x3f800000)
+			narrowKey = append(narrowKey, "ii"...)
+			v.shaped.put(string(narrowKey), []ui.Glyph{
+				{Cluster: 0, Runes: 1, X: 0, Advance: wantAdv},
+				{Cluster: 1, Runes: 1, X: wantAdv, Advance: wantAdv},
+			})
 
 			var line rowCache
 			v.shapeRun(&line, []rune{'i', 'i'}, []int16{0, 1}, []int8{1, 1}, ui.RGB(255, 255, 255), 0)
 			if len(line.runs) == 0 || len(line.runs[0].glyphs) != 2 {
 				t.Fatalf("scale %g rem %g: expected 2 shaped glyphs", scale, targetRem)
 			}
-			for idx, gl := range line.runs[0].glyphs {
+			for _, gl := range line.runs[0].glyphs {
 				assertWholePixel(t, gl.X, scale, "narrow")
-				_ = idx
 			}
 
-			// Wide character (span = 2) with fractional centering offset.
+			// Wide character (span = 2) with exact fractional centering offset:
+			// room = 2*cellW/scale, adv = (2*cellW - 2*targetRem)/scale => off*scale = targetRem.
+			wideAdv := (float32(2*cellW) - 2*targetRem) / scale
+			wideKey := append([]byte{0}, 0, 0, 0x80, 0x3f)
+			wideKey = append(wideKey, "W"...)
+			v.shaped.put(string(wideKey), []ui.Glyph{
+				{Cluster: 0, Runes: 1, X: 0, Advance: wideAdv},
+			})
+
 			var wideLine rowCache
 			v.shapeRun(&wideLine, []rune{'W'}, []int16{0}, []int8{2}, ui.RGB(255, 255, 255), 0)
 			if len(wideLine.runs) == 0 || len(wideLine.runs[0].glyphs) != 1 {
@@ -140,6 +137,10 @@ func TestSharpnessWholePixelSnap(t *testing.T) {
 
 func TestAntialiasingFontMapping(t *testing.T) {
 	def := (&Font{}).key(1)
+	invalid := (&Font{Antialiasing: Antialiasing(99)}).key(1)
+	if invalid != def {
+		t.Fatalf("out-of-range Antialiasing normalized to %+v, want %+v", invalid, def)
+	}
 	gray := (&Font{Antialiasing: AntialiasingGrayscale}).key(1)
 	ct := (&Font{Antialiasing: AntialiasingClearType}).key(1)
 
