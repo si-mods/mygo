@@ -649,7 +649,11 @@ func (v *view) input(ev ui.InputEvent) bool {
 			// gives it up rather than compose the next key with it.
 			return false
 		}
+		changed := ev.Text != v.preedit || (ev.Text != "" && ev.Caret != v.preeditCaret)
 		v.preedit, v.preeditCaret, v.pending = ev.Text, ev.Caret, nil
+		if !changed {
+			v.services.SkipInputFrame()
+		}
 		return true
 	case ui.InputCommand:
 		a, ok := commandActions[ev.Text]
@@ -763,6 +767,7 @@ func (v *view) sendPressed(ev ui.InputEvent) bool {
 	if typesText(key) && mods&ui.Super == 0 && (mods&(ui.Ctrl|ui.Alt) == 0 || mods&ui.Alt != 0 && !altMeta && mods&ui.Ctrl == 0 || altGr) {
 		// The text it types comes next.
 		v.pending = &pendingKey{key: k, unshifted: unshifted, mods: mods, repeat: ev.Repeat}
+		v.services.SkipInputFrame()
 		return true
 	}
 	action := vt.KeyPress
@@ -771,7 +776,8 @@ func (v *view) sendPressed(ev ui.InputEvent) bool {
 	}
 	if mods&ui.Super != 0 {
 		// Its release goes too.
-		if !v.sendKey(vt.KeyEvent{Action: action, Key: k, Mods: vtMods(mods), Unshifted: unshifted}) {
+		sent, visual := v.sendKey(vt.KeyEvent{Action: action, Key: k, Mods: vtMods(mods), Unshifted: unshifted})
+		if !sent {
 			return false
 		}
 		v.pending = nil
@@ -779,6 +785,9 @@ func (v *view) sendPressed(ev ui.InputEvent) bool {
 			v.commandSent = map[vt.Key]bool{}
 		}
 		v.commandSent[k] = true
+		if !visual {
+			v.services.SkipInputFrame()
+		}
 		return true
 	}
 	v.pending = nil
@@ -795,7 +804,10 @@ func (v *view) sendPressed(ev ui.InputEvent) bool {
 			v.pending = &pendingKey{key: k, sent: true}
 		}
 	}
-	v.sendKey(vt.KeyEvent{Action: action, Key: k, Mods: vtMods(mods), Text: text, Unshifted: unshifted})
+	_, visual := v.sendKey(vt.KeyEvent{Action: action, Key: k, Mods: vtMods(mods), Text: text, Unshifted: unshifted})
+	if !visual {
+		v.services.SkipInputFrame()
+	}
 	return true
 }
 
@@ -901,11 +913,16 @@ func (v *view) keyUp(ev ui.InputEvent) bool {
 		// not, which no press sent before is left to send.
 		v.pending = nil
 		delete(v.commandSent, k)
+		v.services.SkipInputFrame()
 		return true
 	}
 	if v.commandSent[k] {
 		delete(v.commandSent, k)
-		return v.encodeKey(vt.KeyEvent{Action: vt.KeyRelease, Key: k, Mods: vtMods(ev.Mods), Unshifted: unshifted}, false)
+		sent, visual := v.encodeKey(vt.KeyEvent{Action: vt.KeyRelease, Key: k, Mods: vtMods(ev.Mods), Unshifted: unshifted}, false)
+		if sent && !visual {
+			v.services.SkipInputFrame()
+		}
+		return sent
 	}
 	if p := v.pending; p != nil && p.sent && p.key == k {
 		v.pending = nil // sent as it went down
@@ -913,6 +930,7 @@ func (v *view) keyUp(ev ui.InputEvent) bool {
 	if k == vt.KeyUnidentified || ev.Mods&ui.Super != 0 {
 		return false
 	}
+	var visual bool
 	if p := v.pending; p != nil && p.key == k {
 		v.pending = nil
 		// No text came, as for Control, Alt and a letter on Windows,
@@ -928,17 +946,25 @@ func (v *view) keyUp(ev ui.InputEvent) bool {
 				text = shiftedText(ev.Key, p.unshifted)
 			}
 		}
-		v.sendKey(vt.KeyEvent{Action: action, Key: p.key, Mods: vtMods(p.mods), Text: text, Unshifted: p.unshifted})
+		_, visual = v.sendKey(vt.KeyEvent{Action: action, Key: p.key, Mods: vtMods(p.mods), Text: text, Unshifted: p.unshifted})
 	}
-	return v.encodeKey(vt.KeyEvent{Action: vt.KeyRelease, Key: k, Mods: vtMods(ev.Mods), Unshifted: unshifted}, false)
+	sent, relVisual := v.encodeKey(vt.KeyEvent{Action: vt.KeyRelease, Key: k, Mods: vtMods(ev.Mods), Unshifted: unshifted}, false)
+	if sent && !visual && !relVisual {
+		v.services.SkipInputFrame()
+	}
+	return sent
 }
 
 // typed sends text typed or committed by an input method.
 func (v *view) typed(text string) {
-	v.preedit = ""
+	visual := v.preedit != ""
+	v.preedit, v.preeditCaret = "", 0
 	p := v.pending
 	v.pending = nil
 	if p != nil && (p.taken || p.sent) {
+		if !visual {
+			v.services.SkipInputFrame()
+		}
 		return // the text of a key OnKey took, or sent as Alt
 	}
 	if p == nil {
@@ -946,7 +972,9 @@ func (v *view) typed(text string) {
 		// text on Linux.
 		r, size := utf8.DecodeRuneInString(text)
 		if size != len(text) || r == utf8.RuneError {
-			v.sendText(text)
+			if !v.sendText(text) && !visual {
+				v.services.SkipInputFrame()
+			}
 			return
 		}
 		k, unshifted, shift := keyOfRune(r)
@@ -957,7 +985,9 @@ func (v *view) typed(text string) {
 		p = &pendingKey{key: k, unshifted: unshifted, mods: mods}
 	}
 	if utf8.RuneCountInString(text) > 1 {
-		v.sendText(text)
+		if !v.sendText(text) && !visual {
+			v.services.SkipInputFrame()
+		}
 		return
 	}
 	mods := p.mods
@@ -976,30 +1006,45 @@ func (v *view) typed(text string) {
 	if p.repeat {
 		action = vt.KeyRepeat
 	}
-	v.sendKey(vt.KeyEvent{Action: action, Key: p.key, Mods: vtMods(mods), Consumed: consumed, Text: text, Unshifted: p.unshifted})
+	_, keyVisual := v.sendKey(vt.KeyEvent{Action: action, Key: p.key, Mods: vtMods(mods), Consumed: consumed, Text: text, Unshifted: p.unshifted})
+	if !visual && !keyVisual {
+		v.services.SkipInputFrame()
+	}
+}
+
+// cursorBlinkedOff reports whether the blinking cursor is currently hidden in
+// the off half of its blink cycle, so resetting blinkStart changes what paints.
+func (v *view) cursorBlinkedOff() bool {
+	return v.focused && v.cursor.Visible && v.cursor.Blinking &&
+		time.Since(v.blinkStart)%(2*blinkPeriod) >= blinkPeriod
 }
 
 // sendKey sends a key, scrolling to the bottom and clearing the selection
-// as Ghostty does when it sends something.
-func (v *view) sendKey(k vt.KeyEvent) bool {
-	if !v.encodeKey(k, true) {
-		return false
+// as Ghostty does when it sends something. It reports whether the key was
+// encoded and whether handling it changed anything visible immediately.
+func (v *view) sendKey(k vt.KeyEvent) (sent, visual bool) {
+	sent, visual = v.encodeKey(k, true)
+	if !sent {
+		return false, false
+	}
+	if v.cursorBlinkedOff() {
+		visual = true
 	}
 	v.blinkStart = time.Now()
-	return true
+	return true, visual
 }
 
-func (v *view) encodeKey(k vt.KeyEvent, press bool) bool {
+func (v *view) encodeKey(k vt.KeyEvent, press bool) (sent, visual bool) {
 	t := v.t
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.term == nil {
-		return false
+		return false, false
 	}
 	if v.keys == nil {
 		var err error
 		if v.keys, err = vt.NewKeyEncoder(); err != nil {
-			return false
+			return false, false
 		}
 	}
 	v.keys.Sync(t.term, t.opts.OptionAsAlt)
@@ -1008,14 +1053,20 @@ func (v *view) encodeKey(k vt.KeyEvent, press bool) bool {
 		b = controlKey(k)
 	}
 	if len(b) == 0 {
-		return false
+		return false, false
 	}
 	t.in.push(append([]byte(nil), b...))
 	if press {
-		t.term.ScrollToBottom()
-		t.term.SetSelection(nil)
+		if !t.term.AtBottom() {
+			t.term.ScrollToBottom()
+			visual = true
+		}
+		if t.term.HasSelection() {
+			t.term.SetSelection(nil)
+			visual = true
+		}
 	}
-	return true
+	return true, visual
 }
 
 // controlKeys are the Control keys Ghostty's legacy encoding leaves to
@@ -1037,17 +1088,28 @@ func controlKey(k vt.KeyEvent) []byte {
 	return []byte(c)
 }
 
-// sendText sends text that is no key, as of an input method.
-func (v *view) sendText(text string) {
+// sendText sends text that is no key, as of an input method, and reports
+// whether handling it changed anything visible immediately.
+func (v *view) sendText(text string) (visual bool) {
 	t := v.t
 	t.mu.Lock()
 	if t.term != nil {
-		t.term.ScrollToBottom()
-		t.term.SetSelection(nil)
+		if !t.term.AtBottom() {
+			t.term.ScrollToBottom()
+			visual = true
+		}
+		if t.term.HasSelection() {
+			t.term.SetSelection(nil)
+			visual = true
+		}
 	}
 	t.mu.Unlock()
 	t.Send([]byte(text))
+	if v.cursorBlinkedOff() {
+		visual = true
+	}
 	v.blinkStart = time.Now()
+	return visual
 }
 
 // copy copies the selection, letting go of it with clear, and reports

@@ -246,10 +246,17 @@ func (rt *engine) deliver(s *state, ev InputEvent) bool {
 	if ev.Kind == InputScroll {
 		ev.DX, ev.DY = s.vector(rt.pointerX, rt.pointerY, ev.DX, ev.DY)
 	}
-	if !s.input(ev) {
+	prevDeliver, prevSkip := rt.inDeliver, rt.skipInputFrame
+	rt.inDeliver, rt.skipInputFrame = true, false
+	took := s.input(ev)
+	skip := rt.skipInputFrame
+	rt.inDeliver, rt.skipInputFrame = prevDeliver, prevSkip
+	if !took {
 		return false
 	}
-	rt.requestFrame()
+	if !skip {
+		rt.requestFrame()
+	}
 	return true
 }
 
