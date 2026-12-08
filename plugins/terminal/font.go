@@ -8,6 +8,20 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// Antialiasing controls how terminal glyphs are antialiased.
+type Antialiasing uint8
+
+const (
+	// AntialiasingDefault uses grayscale antialiasing on Windows
+	// (matching Windows Terminal) and the system default elsewhere.
+	AntialiasingDefault Antialiasing = iota
+	// AntialiasingGrayscale forces grayscale antialiasing (no subpixel RGB).
+	AntialiasingGrayscale
+	// AntialiasingClearType allows subpixel (ClearType) antialiasing on
+	// opaque backgrounds when the system enables it.
+	AntialiasingClearType
+)
+
 // Font is the font of a terminal's text, with what Ghostty's font options
 // set.
 type Font struct {
@@ -31,7 +45,7 @@ type Font struct {
 	// CellWidth is the width of columns, as a multiple of the font's
 	// advance: 1 when zero or less. It changes the grid, not the font's
 	// size or the height of rows: glyphs keep their size, centered in
-	// their cells, and below 1 they overlap. Widths round up to whole
+	// their cells, and below 1 they overlap. Widths round to whole
 	// display pixels.
 	CellWidth float32
 	// LineHeight is the height of rows, as a multiple of the font's own
@@ -40,25 +54,29 @@ type Font struct {
 	LineHeight float32
 	// Thicken draws text with a thicker stroke, as Ghostty's font-thicken:
 	// on macOS, with Core Text's font smoothing at its strongest, whatever
-	// the text's color and the system's setting. It changes nothing on
-	// Linux and Windows.
+	// the text's color and the system's setting; on Windows, it boosts
+	// glyph contrast (ThinBoost), thickening both light and dark text.
+	// It changes nothing on Linux.
 	Thicken bool
+	// Antialiasing controls how terminal glyphs are antialiased.
+	Antialiasing Antialiasing
 }
 
 // fontKey is a Font at a scale, with the defaults, comparable.
 type fontKey struct {
-	family     string
-	size       float32
-	weight     int
-	features   string
-	cellWidth  float32
-	lineHeight float32
-	thicken    bool
-	scale      float32
+	family       string
+	size         float32
+	weight       int
+	features     string
+	cellWidth    float32
+	lineHeight   float32
+	thicken      bool
+	antialiasing Antialiasing
+	scale        float32
 }
 
 func (f *Font) key(scale float32) fontKey {
-	k := fontKey{family: f.Family, size: f.Size, weight: f.Weight, features: featureList(f.Features), cellWidth: f.CellWidth, lineHeight: f.LineHeight, thicken: f.Thicken, scale: scale}
+	k := fontKey{family: f.Family, size: f.Size, weight: f.Weight, features: featureList(f.Features), cellWidth: f.CellWidth, lineHeight: f.LineHeight, thicken: f.Thicken, antialiasing: f.Antialiasing, scale: scale}
 	if runtime.GOOS == "darwin" {
 		k.features = unkerned(k.features)
 	}
@@ -87,7 +105,8 @@ func (k fontKey) variant(i int) ui.Font {
 	if i&1 != 0 {
 		w = min(max(w+300, 700), 900)
 	}
-	return ui.Font{Family: k.family, Size: k.size, Weight: w, Italic: i&2 != 0, Features: k.features, Thicken: k.thicken}
+	gray := k.antialiasing == AntialiasingGrayscale || (k.antialiasing == AntialiasingDefault && runtime.GOOS == "windows")
+	return ui.Font{Family: k.family, Size: k.size, Weight: w, Italic: i&2 != 0, Features: k.features, Thicken: k.thicken, Grayscale: gray}
 }
 
 // featureList converts features as Font.Features has them into the list
