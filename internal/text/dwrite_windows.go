@@ -392,7 +392,7 @@ func utf16z(s string) []uint16 {
 
 // dwGeneric are the families the generic families stand for, best first.
 var dwGeneric = map[string][]string{
-	"system-ui":  {"Segoe UI", "Tahoma", "Arial"},
+	"system-ui":  {"Segoe UI Variable Text", "Segoe UI", "Tahoma", "Arial"},
 	"sans-serif": {"Segoe UI", "Arial"},
 	"serif":      {"Times New Roman", "Cambria", "Georgia"},
 	"monospace":  {"Cascadia Mono", "Consolas", "Courier New"},
@@ -1620,8 +1620,10 @@ func (e *dwrite) textParams() (scene.TextParams, bool) {
 // mode returns the rendering mode and grid fitting DirectWrite recommends
 // for a font at scale pixels per DIP, as Direct2D draws it with: from
 // Windows 10, with natural symmetric rendering downsampled at high
-// resolutions (IDWriteFontFace3).
-func (e *dwrite) mode(f *Font, scale float32) (mode, gridFit uintptr) {
+// resolutions (IDWriteFontFace3). When drawing with grayscale antialiasing
+// (!subpixel), Natural is promoted to NaturalSymmetric because Natural uses
+// bi-level vertical rasterization designed for ClearType 3x1 subpixels.
+func (e *dwrite) mode(f *Font, scale float32, subpixel bool) (mode, gridFit uintptr) {
 	if e.aliased {
 		return renderingModeAliased, gridFitModeDefault
 	}
@@ -1647,23 +1649,25 @@ func (e *dwrite) mode(f *Font, scale float32) (mode, gridFit uintptr) {
 	if m == renderingModeOutline {
 		m = renderingModeNaturalSymmetric
 	}
+	if !subpixel && m == renderingModeNatural {
+		m = renderingModeNaturalSymmetric
+	}
 	return uintptr(m), uintptr(g)
 }
 
 // positions are those DirectWrite rasterizes glyphs at in their rendering
-// mode, the nearest to the pen: six a pixel for ClearType, eight in
-// natural, four in natural symmetric and two in downsampled rendering, and
-// whole pixels in aliased and GDI rendering.
+// mode, the nearest to the pen: six a pixel for ClearType, four in natural
+// symmetric and two in downsampled rendering, and whole pixels in aliased
+// and GDI rendering.
 func (e *dwrite) positions(f *Font, scale float32, subpixel bool) (int, bool) {
 	e.settings()
-	mode, _ := e.mode(f, scale)
+	subpixel = subpixel && e.clearType
+	mode, _ := e.mode(f, scale, subpixel)
 	switch {
 	case mode == renderingModeAliased || mode == renderingModeGDIClassic || mode == renderingModeGDINatural:
 		return 1, true
-	case subpixel && e.clearType:
+	case subpixel:
 		return 6, true
-	case mode == renderingModeNatural:
-		return 8, true
 	case mode == renderingModeDownsampled:
 		return 2, true
 	}
@@ -1715,8 +1719,8 @@ func (e *dwrite) glyph(f *Font, id uint32, scale, dx float32, _ Shade, subpixel 
 			return b
 		}
 	}
-	mode, gridFit := e.mode(f, scale)
 	subpixel = subpixel && e.clearType
+	mode, gridFit := e.mode(f, scale, subpixel)
 	a, r, ok := e.analyzeAs(&run, dx, 0, mode, gridFit, subpixel)
 	if !ok {
 		return bitmap{}
