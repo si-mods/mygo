@@ -107,9 +107,9 @@ func (v *view) layout(r ui.Rect, scale float32) {
 		for _, g := range ui.Shape(asciiPrintable, v.fonts[0]) {
 			adv = max(adv, g.Advance)
 		}
-		v.fitW = max(int(math.Ceil(float64(adv*scale-0.05))), 1)
-		v.cellW = max(int(math.Ceil(float64(adv*fk.cellWidth*scale-0.05))), 1)
-		v.cellH = max(int(math.Ceil(float64((m.Ascent+m.Descent+m.LineGap)*fk.lineHeight*scale-0.05))), 1)
+		v.fitW = max(int(math.Round(float64(adv*scale))), 1)
+		v.cellW = max(int(math.Round(float64(adv*fk.cellWidth*scale))), 1)
+		v.cellH = max(int(math.Round(float64((m.Ascent+m.Descent+m.LineGap)*fk.lineHeight*scale))), 1)
 		v.baseline = int(math.Round(float64((float32(v.cellH)-(m.Ascent+m.Descent)*scale)/2 + m.Ascent*scale)))
 		v.shaped.clear()
 		v.lines = v.lines[:0]
@@ -643,10 +643,7 @@ func (v *view) shapeRun(line *rowCache, text []rune, cols []int16, widths []int8
 				}
 			}
 		}
-		off := (room - (x1 - x0)) / 2
-		if math.Abs(float64(off)) < 0.5/float64(v.scale) {
-			off = 0
-		}
+		off := float32(math.Round(float64((room-(x1-x0))/2*v.scale))) / v.scale
 		cellX := float32(col) * cw
 		if dy != out.dy {
 			if len(out.glyphs) > 0 {

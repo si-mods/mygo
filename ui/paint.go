@@ -1182,7 +1182,7 @@ func (p *Painter) textForeground(l *text.Layout, x, y float32, color Color, ts t
 				Color:     glyphColor.scene(), Wide: p.glyphWide(glyphColor), Colored: gi.Colored, Subpixel: gi.Subpixel, Thin: gi.Thin,
 			}
 			if run != nil {
-				run.add(p, g, gi, pen, sg, glyphShade, gb)
+				run.add(p, g, gi, pen, sg, glyphShade, gb, false)
 				continue
 			}
 			p.s.Glyphs = append(p.s.Glyphs, sg)
@@ -1387,6 +1387,7 @@ type glyphRun struct {
 	// scale is the pixels a DIP its glyphs rasterize at (glyphSpace).
 	scale  float32
 	shade  text.Shade
+	gray   bool
 	ids    []uint32
 	pens   []float32
 	glyphs []scene.Glyph
@@ -1399,16 +1400,16 @@ type glyphRun struct {
 // add takes a glyph, its pen at pen and its scene glyph sg, sitting on
 // the baseline at device row baseline, into the run if it shares pixels
 // with the last on the same baseline, else starts a run with it.
-func (r *glyphRun) add(p *Painter, g text.Glyph, gi text.GlyphImage, pen float32, sg scene.Glyph, shade text.Shade, baseline float32) {
+func (r *glyphRun) add(p *Painter, g text.Glyph, gi text.GlyphImage, pen float32, sg scene.Glyph, shade text.Shade, baseline float32, gray bool) {
 	if n := len(r.glyphs); n > 0 {
 		prev := &r.glyphs[n-1]
-		if g.Font == r.font && baseline == r.baseline && sg.Color == prev.Color && sg.Wide == prev.Wide && !gi.Colored && p.rt.text.Shares(r.last, prev.X, prev.Y, gi, sg.X, sg.Y) {
+		if g.Font == r.font && baseline == r.baseline && gray == r.gray && sg.Color == prev.Color && sg.Wide == prev.Wide && !gi.Colored && p.rt.text.Shares(r.last, prev.X, prev.Y, gi, sg.X, sg.Y) {
 			r.ids, r.pens, r.glyphs, r.last = append(r.ids, g.ID), append(r.pens, pen), append(r.glyphs, sg), gi
 			return
 		}
 		r.flush(p)
 	}
-	r.font, r.shade, r.last, r.baseline = g.Font, shade, gi, baseline
+	r.font, r.shade, r.gray, r.last, r.baseline = g.Font, shade, gray, gi, baseline
 	r.ids, r.pens, r.glyphs = append(r.ids, g.ID), append(r.pens, pen), append(r.glyphs, sg)
 }
 
@@ -1418,7 +1419,7 @@ func (r *glyphRun) flush(p *Painter) {
 	case n == 1:
 		p.s.Glyphs = append(p.s.Glyphs, r.glyphs[0])
 	case n > 1:
-		gi := p.rt.text.GlyphRun(r.font, r.ids, r.pens, r.scale, r.shade, p.opaque)
+		gi := p.rt.text.GlyphRun(r.font, r.ids, r.pens, r.scale, r.shade, p.opaque && !r.gray)
 		if !gi.OK {
 			p.s.Glyphs = append(p.s.Glyphs, r.glyphs...)
 			break
