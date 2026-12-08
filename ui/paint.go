@@ -545,10 +545,12 @@ func (p *Painter) copy(n *node, prevBase [3]int32) {
 	p.s.Stops = append(p.s.Stops, p.prev.Stops[st0:st0+n.stN]...)
 	base := len(p.s.Ops)
 	p.s.Ops = append(p.s.Ops, p.prev.Ops[op0:op0+n.opN]...)
-	if len(p.prev.Effects) > 0 && copyEffects != nil {
+	if len(p.prev.Effects) > 0 {
 		// Shaders' effects, with their words, which the last scene's
 		// lists hold (effect.go).
-		copyEffects(p, base, dGl)
+		if fn := copyEffects.Load(); fn != nil {
+			(*fn)(p, base, dGl)
+		}
 	}
 	if len(p.prev.Wide) > 0 {
 		// The colors outside the sRGB gamut, which the last scene's list

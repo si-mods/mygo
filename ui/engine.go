@@ -1348,6 +1348,16 @@ func push(c *Context) int {
 // pop takes away the contexts made current above depth n, what a panic
 // left there too.
 func pop(n int) {
+	if n < 0 {
+		n = 0
+	}
+	if n >= len(current) {
+		top = &outside
+		if len(current) > 0 {
+			top = current[len(current)-1]
+		}
+		return
+	}
 	clear(current[n:])
 	current = current[:n]
 	top = &outside

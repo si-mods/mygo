@@ -4,6 +4,7 @@ import (
 	"image"
 	"math"
 	"slices"
+	"sync/atomic"
 
 	"github.com/egoist/mygo/internal/gpu"
 	"github.com/egoist/mygo/internal/raster"
@@ -112,12 +113,17 @@ func (p *Painter) keepWords(w []uint32) []uint32 {
 // paintEffect once a view paints an effect, nil before: apps that paint
 // none link none of it.
 var (
-	copyEffects func(p *Painter, from int, dGl int32)
+	copyEffects atomic.Pointer[func(p *Painter, from int, dGl int32)]
 	paintEffect func(p *Painter, id nodeID, st any, x, y float32) bool
 )
 
 // enableEffects links what paints effects.
-func enableEffects() { copyEffects = (*Painter).copyEffects }
+func enableEffects() {
+	if copyEffects.Load() == nil {
+		fn := (*Painter).copyEffects
+		copyEffects.Store(&fn)
+	}
+}
 
 // copyEffects points the effect ops copied from the last scene, from
 // p.s.Ops[from:], at copies of their effects in this one, their glyphs

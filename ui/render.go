@@ -2,9 +2,11 @@ package ui
 
 import (
 	"image"
+	"math"
 	"time"
 
 	"github.com/egoist/mygo/internal/raster"
+	"github.com/egoist/mygo/internal/scene"
 )
 
 // Render draws a frame of view in a window of width×height DIPs at scale
@@ -33,6 +35,45 @@ func Render(view func(), width, height int, scale float32) *image.RGBA {
 	if s == nil {
 		return image.NewRGBA(image.Rect(0, 0, 0, 0))
 	}
+	var img raster.Image
+	img.Resize(s.Width, s.Height)
+	raster.Render(&img, s)
+	return &image.RGBA{Pix: img.RGBA(), Stride: 4 * img.W, Rect: image.Rect(0, 0, img.W, img.H)}
+}
+
+// RenderDraw runs a standalone Painter callback into an offscreen RGBA image
+// without mounting a UI view or touching the package-level view-context stack.
+// Unlike Render, it is safe to call from background goroutines concurrently
+// with live windows.
+func RenderDraw(draw func(p *Painter, r Rect), width, height int, scale float32) *image.RGBA {
+	if width <= 0 || height <= 0 {
+		return image.NewRGBA(image.Rect(0, 0, 0, 0))
+	}
+	if scale <= 0 {
+		scale = 1
+	}
+	h := &testHost{native: true, clock: time.Now()}
+	theme := LightTheme()
+	s := &scene.Scene{}
+	s.Reset(int(math.Round(float64(float32(width)*scale))), int(math.Round(float64(float32(height)*scale))), scene.Color{})
+	e := &engine{
+		host:   h,
+		theme:  theme,
+		lit:    theme,
+		cur:    s,
+		width:  float32(width),
+		height: float32(height),
+		scale:  scale,
+		prefs:  Preferences{TextScale: 1},
+	}
+	p := Painter{
+		e:       e,
+		s:       s,
+		scale:   scale,
+		opacity: 1,
+		clip:    Rect{W: e.width, H: e.height},
+	}
+	draw(&p, Rect{W: e.width, H: e.height})
 	var img raster.Image
 	img.Resize(s.Width, s.Height)
 	raster.Render(&img, s)
