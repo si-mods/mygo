@@ -59,6 +59,12 @@ func (u *UpdaterModule) SetPrereleases(on bool) {}
 // Prereleases reports false.
 func (u *UpdaterModule) Prereleases() bool { return false }
 
+// SetAllowDowngrade does nothing: browsers do not update apps.
+func (u *UpdaterModule) SetAllowDowngrade(on bool) {}
+
+// AllowDowngrade reports false.
+func (u *UpdaterModule) AllowDowngrade() bool { return false }
+
 // Install returns ErrUpdatesDisabled.
 func (up *Update) Install(ctx context.Context, progress func(downloaded, total int64)) error {
 	return ErrUpdatesDisabled

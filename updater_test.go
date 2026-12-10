@@ -385,6 +385,35 @@ func TestUpdaterPrereleases(t *testing.T) {
 	}
 }
 
+func TestUpdaterAllowDowngrade(t *testing.T) {
+	t.Cleanup(func() { Updater.SetAllowDowngrade(false) })
+	if Updater.AllowDowngrade() {
+		t.Error("allowDowngrade is on at launch")
+	}
+	Updater.SetAllowDowngrade(true)
+	if !Updater.AllowDowngrade() {
+		t.Error("SetAllowDowngrade(true) did not turn it on")
+	}
+
+	ctx := context.Background()
+	srv, key, _, _ := updateServer(t, "0.83.2", "stable", "")
+	src := feedSource(srv.URL + "/update.json")
+
+	if up, err := checkUpdateWithDowngrade(ctx, src, key, "1.0.0-beta.27", false, false); err != nil || up != nil {
+		t.Fatalf("allowDown=false offered downgrade: up=%+v err=%v", up, err)
+	}
+	up, err := checkUpdateWithDowngrade(ctx, src, key, "1.0.0-beta.27", false, true)
+	if err != nil {
+		t.Fatalf("allowDown=true failed: %v", err)
+	}
+	if up == nil || up.Version != "0.83.2" {
+		t.Fatalf("allowDown=true got %+v, want version 0.83.2", up)
+	}
+	if up, err := checkUpdateWithDowngrade(ctx, src, key, "0.83.2", false, true); err != nil || up != nil {
+		t.Fatalf("equal version offered update: up=%+v err=%v", up, err)
+	}
+}
+
 // testSource serves the update of updateServer as an update service of the
 // app's own could: its manifest names the files by ids that only Open
 // knows, and Open reads them from srv with a client of its own.

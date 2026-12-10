@@ -217,6 +217,7 @@ func used() *updater {
 // Replaced by tests.
 var (
 	enabled        = mygo.Updater.Enabled
+	allowDowngrade = mygo.Updater.AllowDowngrade
 	check          = checkRelease
 	relaunch       = mygo.App.Relaunch
 	appVersion     = mygo.App.Version
@@ -636,7 +637,7 @@ func (u *updater) recheck(s *session, r *release) *release {
 	if err != nil || found == nil || s.ctx.Err() != nil {
 		return r
 	}
-	if update.Compare(found.version, r.version) > 0 {
+	if found.version != r.version && (update.Compare(found.version, r.version) > 0 || allowDowngrade()) {
 		r = found
 	}
 	u.checked(nil, r.version, true)
