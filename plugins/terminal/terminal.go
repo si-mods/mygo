@@ -116,6 +116,11 @@ type Options struct {
 	// from where it thinks it is, would land elsewhere, as the server's
 	// screen would show to the next client attaching.
 	ResizeByConn bool
+	// ReflowPreview soft-wraps cached normal-screen rows by pure integer
+	// arithmetic when ResizeByConn keeps the underlying grid at a different
+	// column width than the view (e.g. during live panel or window resize).
+	// Alternate screens stay anchored without soft-reflow.
+	ReflowPreview bool
 	// NoExitMessage leaves out the dim line the terminal writes on its
 	// screen when the program ends, "[Process exited]" ("[Disconnected]"
 	// with Conn), for an app that says so itself or closes the view.
@@ -568,11 +573,15 @@ type Terminal struct {
 	painterGen int
 
 	// mu guards the emulator, which the reader changes and frames read.
-	mu      sync.Mutex
-	term    *vt.Terminal
-	size    gridSize
-	asked   gridSize // what the view last asked Conn for, with ResizeByConn
-	events  events
+	mu            sync.Mutex
+	term          *vt.Terminal
+	size          gridSize
+	asked         gridSize // what the view last asked Conn for, with ResizeByConn
+	reflowPreview bool
+	deferResize   bool
+	deferredSize  gridSize
+	hasDeferred   bool
+	events        events
 	closed  bool
 	clipOut []string // what programs copied, for the view to write
 
@@ -673,7 +682,7 @@ func New(opts Options) (*Terminal, error) {
 		return nil, err
 	}
 	opts.Font.Features = append([]string(nil), opts.Font.Features...)
-	t := &Terminal{opts: opts, done: make(chan struct{})}
+	t := &Terminal{opts: opts, reflowPreview: opts.ReflowPreview, done: make(chan struct{})}
 	t.binds = keybinds(&opts)
 	t.size = gridSize{80, 24, 8, 16}
 	var err error
@@ -1214,8 +1223,9 @@ func (t *Terminal) Text() string {
 // sets the size of the terminal it shows.
 func (t *Terminal) Resize(cols, rows int) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	t.resize(gridSize{max(cols, 1), max(rows, 1), t.size.cellW, t.size.cellH})
+	t.mu.Unlock()
+	t.redraw()
 }
 
 // ResizePixels is Resize with the size of a cell in pixels, for a terminal
@@ -1225,11 +1235,12 @@ func (t *Terminal) Resize(cols, rows int) {
 // cell size keeps the one before.
 func (t *Terminal) ResizePixels(cols, rows, cellWidth, cellHeight int) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	if cellWidth <= 0 || cellHeight <= 0 {
 		cellWidth, cellHeight = t.size.cellW, t.size.cellH
 	}
 	t.resize(gridSize{max(cols, 1), max(rows, 1), cellWidth, cellHeight})
+	t.mu.Unlock()
+	t.redraw()
 }
 
 // Snapshot returns what the terminal shows as escape sequences: its
@@ -1471,6 +1482,54 @@ func (t *Terminal) resize(s gridSize) {
 	}
 }
 
+// SetReflowPreview enables or disables render-only arithmetic soft-reflow
+// preview when ResizeByConn keeps the underlying grid at a different column
+// width than the view.
+func (t *Terminal) SetReflowPreview(on bool) {
+	t.mu.Lock()
+	changed := t.reflowPreview != on
+	t.reflowPreview = on
+	t.mu.Unlock()
+	if changed {
+		t.redraw()
+	}
+}
+
+// SetDeferResize defers forwarding view size changes to Conn.Resize while on
+// is true (for example, during an active divider or sidebar drag). When on
+// turns false, the latest deferred size is flushed once if it differs from the
+// last size sent to Conn.
+func (t *Terminal) SetDeferResize(on bool) {
+	t.mu.Lock()
+	if t.deferResize == on {
+		t.mu.Unlock()
+		return
+	}
+	t.deferResize = on
+	var flush gridSize
+	doFlush := false
+	if !on && t.hasDeferred {
+		t.hasDeferred = false
+		if t.term != nil && t.opts.ResizeByConn && sizedConn(t.src) && t.deferredSize != (gridSize{}) {
+			if t.deferredSize.cellW != t.size.cellW || t.deferredSize.cellH != t.size.cellH {
+				t.size.cellW, t.size.cellH = t.deferredSize.cellW, t.deferredSize.cellH
+				t.term.Resize(t.size.cols, t.size.rows, t.deferredSize.cellW, t.deferredSize.cellH)
+			}
+			if t.deferredSize != t.asked {
+				t.asked = t.deferredSize
+				flush = t.deferredSize
+				doFlush = true
+			}
+		}
+	}
+	src := t.src
+	t.mu.Unlock()
+	if doFlush {
+		t.resizeConn(src, flush)
+	}
+	t.redraw()
+}
+
 // viewResize gives the screen the size the view fits, s, or with
 // Options.ResizeByConn asks Conn for it, the screen keeping its size and
 // taking the cells' new metrics only; t.mu is held.
@@ -1486,10 +1545,16 @@ func (t *Terminal) viewResize(s gridSize) {
 		t.size.cellW, t.size.cellH = s.cellW, s.cellH
 		t.term.Resize(t.size.cols, t.size.rows, s.cellW, s.cellH)
 	}
+	if t.deferResize {
+		t.deferredSize = s
+		t.hasDeferred = true
+		return
+	}
 	// New metrics are asked for too: the other end needs the cells' size
 	// in pixels.
 	if s != t.asked {
 		t.asked = s
+		t.hasDeferred = false
 		t.resizeConn(t.src, s)
 	}
 }

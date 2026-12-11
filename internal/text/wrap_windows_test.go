@@ -207,3 +207,113 @@ func TestDWriteMeasureHeight(t *testing.T) {
 	}
 	t.Logf("%d heights measured", measured)
 }
+
+func TestDWriteWrapCJKFuzz(t *testing.T) {
+	chunks := []string{
+		"优化桌面端面板缩放响应", "纯算术重排", "缓存字形", "终端视口", "测试边界，", "标点处理。",
+		"（括号内）", "「引号」", "《书名》", "中文与English混排", "panel", "resize", "pretext",
+		"120fps", "MyGo", "GoRex", "layout", "宽度", "高度！", "问题？", "第一、第二；", " ",
+	}
+	styles := []Style{{Size: 13}, {Size: 14, Weight: 700}, {Size: 15, Family: "Microsoft YaHei"}, {Size: 13, Family: "Segoe UI"}}
+	rng := rand.New(rand.NewPCG(7, 8))
+	s := newSystem()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e := s.engine().(*dwrite)
+	wrapped, leftOut := 0, 0
+	defer func() { t.Logf("%d CJK/mixed wrappings compared, %d left to DirectWrite", wrapped, leftOut) }()
+	for it := range 120 {
+		var b strings.Builder
+		for range 4 + rng.IntN(20) {
+			b.WriteString(chunks[rng.IntN(len(chunks))])
+		}
+		text := []rune(b.String())
+		style := styles[it%len(styles)]
+		if !wrapsFromWhole(text, style, nil, 1, false, false) {
+			continue
+		}
+		family, custom := e.family(style.Family)
+		format := formatKey{style.Family, family, custom, style.weight(), style.Italic, style.FontSize(), style.Lang}
+		for _, width := range []float32{80, 140, 220, 340, 480} {
+			e.resetScratch()
+			if f := e.wrapFonts[format]; f != nil {
+				f.checked = wrapCheckedFirst
+				f.lines = 1
+			}
+			got := e.wrapWhole(text, style, width)
+			if got == nil {
+				leftOut++
+				continue
+			}
+			wrapped++
+			want := e.shapeText(text, style, nil, width, false, false)
+			if !sameLines(got, want) {
+				report(t, text, style, width, got, want)
+				return
+			}
+		}
+	}
+	for k, f := range e.wrapFonts {
+		if f.disagreed {
+			t.Errorf("%+v disagreed with DirectWrite on CJK/mixed text", k)
+		}
+	}
+	if wrapped == 0 {
+		t.Error("no CJK/mixed text was wrapped from one line")
+	}
+}
+
+func TestDWriteMeasureHeightCJK(t *testing.T) {
+	chunks := []string{"优化桌面端面板缩放响应，", "参考pretext思路。", "混合Latin与中文排版", "终端网格", "缓存分段宽度"}
+	styles := []Style{{Size: 13}, {Size: 14, Family: "Microsoft YaHei"}, {Size: 13, Family: "Segoe UI"}}
+	rng := rand.New(rand.NewPCG(9, 10))
+	s := newSystem()
+	measured := 0
+	for it := range 40 {
+		var b strings.Builder
+		for range 5 + rng.IntN(16) {
+			b.WriteString(chunks[rng.IntN(len(chunks))])
+		}
+		p := Params{Text: b.String(), Style: styles[it%len(styles)]}
+		var l *Layout
+		for w := 100; w <= 560; w += 29 {
+			p.Width = float32(w) + rng.Float32()
+			h, ok := s.MeasureHeight(l, p)
+			l = s.LayoutFrom(l, p)
+			if !ok {
+				continue
+			}
+			measured++
+			if h != l.Height {
+				t.Fatalf("%q in %+v at %v: measured %v high, laid out %v", p.Text, p.Style, p.Width, h, l.Height)
+			}
+		}
+	}
+	if measured == 0 {
+		t.Error("no CJK height was measured from one line")
+	}
+	t.Logf("%d CJK heights measured", measured)
+}
+
+func BenchmarkDWriteWrapCJK(b *testing.B) {
+	s := newSystem()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e := s.engine().(*dwrite)
+	text := []rune("参考 pretext 的核心思路，桌面端面板缩放把一次性的文本塑形与每帧的纯算术折行拆开，在中文与 English 混排时也能流畅响应宽度变化。")
+	style := Style{Size: 13}
+	// Warm up prepared whole line and trust font checks.
+	for w := float32(120); w <= 360; w += 15 {
+		e.resetScratch()
+		_ = e.wrapWhole(text, style, w)
+	}
+	widths := [...]float32{140, 175, 210, 245, 280, 315, 350, 385}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; b.Loop(); i++ {
+		e.resetScratch()
+		if lines := e.wrapWhole(text, style, widths[i%len(widths)]); lines == nil {
+			b.Fatal("expected prepared CJK wrap hit")
+		}
+	}
+}
