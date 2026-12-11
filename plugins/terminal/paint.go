@@ -42,6 +42,12 @@ type rowCache struct {
 	// filled tells that every cell has a background of its own, other
 	// than the default, from which PaddingExtend extends.
 	filled bool
+	// wrapped reports whether this row soft-wraps into the next (RowWrapped),
+	// usedCols is the rightmost non-empty column+1, and spacerTail marks a
+	// wide-character SpacerHead at the last column.
+	wrapped    bool
+	usedCols   int
+	spacerTail bool
 	// key is what the row was made from (rowKey), and hash its hash.
 	key  []byte
 	hash uint64
@@ -216,7 +222,7 @@ func (v *view) rowKey(k []byte, rs *vt.RenderState, cells []vt.Cell, cols int) [
 	k = u32(k, uint32(n))
 	k = u32(k, uint32(a))
 	k = u32(k, uint32(b))
-	k = append(k, bit(sel))
+	k = append(k, bit(sel)|bit(rs.RowWrapped())<<1)
 	ids := v.keyStyles[:0]
 	for x, c := range cells {
 		k = u32(k, uint32(c.Codepoint))
@@ -365,6 +371,7 @@ func contrast(a, b float32) float32 {
 func (v *view) buildRow(line *rowCache, rs *vt.RenderState, cells []vt.Cell, cols int) {
 	line.clear()
 	line.ok, line.filled = true, true
+	line.wrapped = rs.RowWrapped()
 	line.selA, line.selB, line.sel = rs.RowSelection()
 	if line.sel {
 		// Expand a selection that starts on a wide character's trailing
@@ -414,7 +421,13 @@ func (v *view) buildRow(line *rowCache, rs *vt.RenderState, cells []vt.Cell, col
 	var buf []rune
 	for x := 0; x < len(cells) && x < cols; x++ {
 		c := cells[x]
-		if c.Wide == vt.SpacerTail || c.Wide == vt.SpacerHead {
+		if c.Wide == vt.SpacerHead {
+			if x == cols-1 {
+				line.spacerTail = true
+			}
+			continue
+		}
+		if c.Wide == vt.SpacerTail {
 			continue
 		}
 		w := 1
@@ -434,6 +447,7 @@ func (v *view) buildRow(line *rowCache, rs *vt.RenderState, cells []vt.Cell, col
 			line.filled = false
 		}
 		if st.hasBg && st.bg != def.bg {
+			line.usedCols = max(line.usedCols, x+w)
 			if n := len(line.bgs); n > 0 && line.bgs[n-1].x1 == x && line.bgs[n-1].c == st.bg {
 				line.bgs[n-1].x1, line.bgs[n-1].cursor = x+w, false
 			} else {
@@ -441,12 +455,15 @@ func (v *view) buildRow(line *rowCache, rs *vt.RenderState, cells []vt.Cell, col
 			}
 		}
 		if st.underline != 0 {
+			line.usedCols = max(line.usedCols, x+w)
 			v.addDeco(line, x, x+w, st.underline, st.ulColor())
 		}
 		if st.strike {
+			line.usedCols = max(line.usedCols, x+w)
 			v.addDeco(line, x, x+w, decoStrike, st.fg)
 		}
 		if st.overline {
+			line.usedCols = max(line.usedCols, x+w)
 			v.addDeco(line, x, x+w, decoOverline, st.fg)
 		}
 		cp := c.Codepoint
@@ -454,6 +471,7 @@ func (v *view) buildRow(line *rowCache, rs *vt.RenderState, cells []vt.Cell, col
 			cp = ' '
 		}
 		if cp == placeholder {
+			line.usedCols = max(line.usedCols, x+w)
 			var marks []rune
 			if c.Grapheme {
 				buf = rs.CellGraphemes(x, buf[:0])
@@ -469,8 +487,12 @@ func (v *view) buildRow(line *rowCache, rs *vt.RenderState, cells []vt.Cell, col
 			st.fg = st.shapeFg
 		}
 		if drawn(cp) {
+			line.usedCols = max(line.usedCols, x+w)
 			line.boxes = append(line.boxes, boxCell{x, cp, st.fg})
 			cp = ' '
+		}
+		if cp != ' ' || c.Grapheme {
+			line.usedCols = max(line.usedCols, x+w)
 		}
 		if len(run.text) > 0 && (st.variant != run.variant || st.fg != run.fg) {
 			if cp == ' ' {
@@ -635,7 +657,14 @@ const keyText = 5
 // placeholders show in it, its text, the hovered link's underline and the
 // cursor, when it is in the row.
 func (v *view) drawRow(p *ui.Painter, y int, r ui.Rect) {
-	if y >= len(v.lines) || v.scale == 0 {
+	if v.scale == 0 {
+		return
+	}
+	if v.preview.active {
+		v.drawPreviewRow(p, y, r)
+		return
+	}
+	if y >= len(v.lines) {
 		return
 	}
 	v.painted++
@@ -767,6 +796,10 @@ func (v *view) searchColors() (match, matchText, sel, selText style.Color) {
 // and the top and the bottom rows' above and below the grid, out to the
 // corners.
 func (v *view) extendPadding(p *ui.Painter, r ui.Rect, ox, oy, cw, ch float32) {
+	if v.preview.active {
+		v.extendPreviewPadding(p, r, ox, oy, cw, ch)
+		return
+	}
 	if len(v.lines) == 0 {
 		return
 	}
@@ -787,7 +820,8 @@ func (v *view) extendPadding(p *ui.Painter, r ui.Rect, ox, oy, cw, ch float32) {
 		}
 		return x0, x1
 	}
-	for y := v.top; y < len(v.lines); y++ {
+	top := min(v.top, len(v.lines)-1)
+	for y := top; y < len(v.lines); y++ {
 		line := &v.lines[y]
 		if !extends(line) || len(line.bgs) == 0 {
 			continue
@@ -812,8 +846,8 @@ func (v *view) extendPadding(p *ui.Painter, r ui.Rect, ox, oy, cw, ch float32) {
 			p.Fill(ui.Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}, b.c, 0)
 		}
 	}
-	vertical(&v.lines[v.top], r.Y, oy)
-	vertical(&v.lines[len(v.lines)-1], oy+float32(len(v.lines)-v.top)*ch, r.Y+r.H)
+	vertical(&v.lines[top], r.Y, oy)
+	vertical(&v.lines[len(v.lines)-1], oy+float32(len(v.lines)-top)*ch, r.Y+r.H)
 }
 
 // drawText draws the glyphs, drawn characters and lines of a row, in their
@@ -862,15 +896,20 @@ func (v *view) cursorRect(ox, oy, cw, ch float32) (r ui.Rect, c, text style.Colo
 		return
 	}
 	c, text = v.cursorColors()
-	x := cu.X
-	if cu.WideTail && x > 0 {
-		x--
+	cx, cy := cu.X, cu.Y
+	if cu.WideTail && cx > 0 {
+		cx--
 	}
 	w := cw
-	if v.wideAt(cu.Y, x) {
+	if v.preview.active {
+		if v.wideAt(cy, cx) {
+			w *= 2
+		}
+		cx, cy = v.preview.cursorX, v.preview.cursorY
+	} else if v.wideAt(cy, cx) {
 		w *= 2
 	}
-	r = ui.Rect{X: ox + float32(x)*cw, Y: oy + float32(cu.Y)*ch, W: w, H: ch}
+	r = ui.Rect{X: ox + float32(cx)*cw, Y: oy + float32(cy)*ch, W: w, H: ch}
 	px := 1 / v.scale
 	style := cu.Style
 	if !v.focused && style == vt.CursorBlock {

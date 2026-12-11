@@ -62,8 +62,41 @@ func (c CursorPaint) DrawText(p *ui.Painter, r ui.Rect, col style.Color) {
 	}
 	p.Clip(r, 0, func() {
 		y0 := max(int((r.Y-c.oy)/c.ch), 0)
-		y1 := min(int((r.Y+r.H-c.oy)/c.ch), len(v.lines)-1)
 		x0, x1 := int((r.X-c.ox)/c.cw)-1, int((r.X+r.W-c.ox)/c.cw)+1
+		if v.preview.active {
+			y1 := min(int((r.Y+r.H-c.oy)/c.ch), len(v.preview.rows)-1)
+			for y := y0; y <= y1; y++ {
+				ry := c.oy + float32(y)*c.ch
+				prow := v.preview.rows[y]
+				for _, seg := range v.preview.segs[prow.segStart:prow.segEnd] {
+					src := &v.lines[seg.srcRow]
+					sx0, sx1 := int(seg.srcX0), int(seg.srcX1)
+					dx := float32(int(seg.dstX)-sx0) * c.cw
+					for _, run := range src.runs {
+						for i, x := range run.cols {
+							if int(x) < sx0 || int(x) >= sx1 {
+								continue
+							}
+							dstCol := int(seg.dstX) + (int(x) - sx0)
+							if dstCol >= x0 && dstCol <= x1 {
+								p.Glyphs(run.glyphs[i:i+1], c.ox+dx, ry+c.base+run.dy, col)
+							}
+						}
+					}
+					for _, b := range src.boxes {
+						if b.x < sx0 || b.x >= sx1 {
+							continue
+						}
+						dstCol := int(seg.dstX) + (b.x - sx0)
+						if dstCol >= x0 && dstCol <= x1 {
+							drawBox(p, b.r, ui.Rect{X: c.ox + dx + float32(b.x)*c.cw, Y: ry, W: c.cw, H: c.ch}, col)
+						}
+					}
+				}
+			}
+			return
+		}
+		y1 := min(int((r.Y+r.H-c.oy)/c.ch), len(v.lines)-1)
 		for y := y0; y <= y1; y++ {
 			line := &v.lines[y]
 			ry := c.oy + float32(y)*c.ch
@@ -103,15 +136,18 @@ func (v *view) paintCursor(p *ui.Painter, layer CursorLayer, r ui.Rect) {
 	ox, oy, cw, ch, base := v.grid(r)
 	cu := v.cursor
 	shown, c, text, _ := v.cursorRect(ox, oy, cw, ch)
-	x := cu.X
-	if cu.WideTail && x > 0 {
-		x--
+	cx, cy := cu.X, cu.Y
+	if cu.WideTail && cx > 0 {
+		cx--
 	}
 	w := cw
-	if v.wideAt(cu.Y, x) {
+	if v.wideAt(cy, cx) {
 		w *= 2
 	}
-	cell := ui.Rect{X: ox + float32(x)*cw, Y: oy + float32(cu.Y)*ch, W: w, H: ch}
+	if v.preview.active {
+		cx, cy = v.preview.cursorX, v.preview.cursorY
+	}
+	cell := ui.Rect{X: ox + float32(cx)*cw, Y: oy + float32(cy)*ch, W: w, H: ch}
 	if c == (style.Color{}) {
 		c, text = v.cursorColors()
 	}

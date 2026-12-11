@@ -208,6 +208,7 @@ func (t *Terminal) viewOf(c *ui.Context) *view {
 	v.blinkStart = c.Now()
 	v.box, v.pscale = ui.Rect{}, 0
 	v.lines = v.lines[:0]
+	v.preview.active = false
 	draw := v.invalidate
 	t.draw.Store(&draw)
 	return v
@@ -276,11 +277,14 @@ type view struct {
 	fitW                   int
 	ox, oy                 int
 	cols, rows             int
+	// gridCols is the VT RenderState column count cached in v.lines.
+	gridCols int
 	// top is the grid row drawn at the element's top: the rows the grid
 	// holds above what the element shows, as when a terminal no view sized
 	// (Options.ResizeByConn) is taller than its view, leaving the cursor,
 	// and the rows a program draws under it, in sight.
-	top int
+	top     int
+	preview reflowPreviewState
 
 	colors    vt.Colors
 	contrast  float32 // Options.MinimumContrast, as of the last refresh
@@ -315,12 +319,13 @@ type view struct {
 	// What the rows and the overlay last painted of what is not in the
 	// rows' caches, to paint again what changed: the cursor, the search's
 	// matches, the hovered link, the images, and the overlay's state.
-	shownCursor  cursorLook
-	shownMatches []matchSpan
-	shownHover   linkSpan
-	shownImages  []shownImage
-	shownVirtual int
-	shownOverlay overlayLook
+	shownCursor         cursorLook
+	shownPreviewCursorY int
+	shownMatches        []matchSpan
+	shownHover          linkSpan
+	shownImages         []shownImage
+	shownVirtual        int
+	shownOverlay        overlayLook
 
 	keys    *vt.KeyEncoder
 	mouse   *vt.MouseEncoder
@@ -530,8 +535,12 @@ func (v *view) grid(r ui.Rect) (ox, oy, cw, ch, base float32) {
 	// The grid starts at a whole pixel of the display.
 	ox = (float32(math.Round(float64(r.X*s))) + float32(v.ox)) / s
 	oy = (float32(math.Round(float64(r.Y*s))) + float32(v.oy)) / s
-	// The grid's rows above v.top stay out of sight above the element.
-	oy -= float32(v.top) * ch
+	// The grid's rows above the active top stay out of sight above the element.
+	top := v.top
+	if v.preview.active {
+		top = v.preview.top
+	}
+	oy -= float32(top) * ch
 	return ox, oy, cw, ch, float32(v.baseline) / s
 }
 
@@ -654,18 +663,22 @@ func (v *view) update(now time.Time, all bool) {
 	t := v.t
 	oldFont, oldScale, oldCols, oldRows := v.font, v.scale, v.cols, v.rows
 	v.layout(v.box, v.pscale)
-	if v.font != oldFont || v.scale != oldScale || v.cols != oldCols || v.rows != oldRows {
+	viewBoxChanged := v.cols != oldCols || v.rows != oldRows
+	if v.font != oldFont || v.scale != oldScale {
 		all = true
 	}
 	t.mu.Lock()
 	if t.term == nil {
 		t.mu.Unlock()
 		v.lines = v.lines[:0]
+		v.preview.active = false
 		v.root.Repaint()
 		v.rows0.Set(0)
 		return
 	}
 	t.viewResize(gridSize{v.cols, v.rows, v.cellW, v.cellH})
+	reflowPreview := t.reflowPreview
+	altScreen := t.term.AltScreen()
 	if v.ticking && v.gesture != nil {
 		v.autoscroll()
 	}
@@ -716,14 +729,18 @@ func (v *view) update(now time.Time, all bool) {
 	if cur.InView {
 		top = min(max(0, cur.Y-v.rows+1), top)
 	}
-	// No row of the last refresh is taken when the colors, top or the number
-	// of rows changed: every row is made again.
+	oldTop := v.top
+	oldCursor := v.cursor
+	// Reuse cached row builds whenever the authoritative VT grid dimensions
+	// and visual styles are unchanged (e.g. while ResizeByConn holds the grid
+	// during live panel/window resizing). Only v.top or view box changes trigger
+	// repaint without discarding shaped rowCache slices.
 	prev := v.lines
-	if colors != v.colors || contrast != v.contrast || len(prev) != rows || top != v.top || all {
+	if colors != v.colors || contrast != v.contrast || len(prev) != rows || v.gridCols != cols || all {
 		prev = nil
 	}
 	every := prev == nil || rs.Dirty() == vt.Full
-	v.colors, v.contrast, v.cursor, v.top = colors, contrast, cur, top
+	v.colors, v.contrast, v.cursor, v.top, v.gridCols = colors, contrast, cur, top, cols
 	v.updateRows(rs, prev, every, cols, rows)
 	for i := range v.matches {
 		m := &v.matches[i]
@@ -737,16 +754,62 @@ func (v *view) update(now time.Time, all bool) {
 	rs.Clean()
 	t.rmu.Unlock()
 
-	// The rows' elements: as many as the rows, which paint again where
+	anyMoved := prev == nil
+	if !anyMoved {
+		for _, m := range v.moved {
+			if m {
+				anyMoved = true
+				break
+			}
+		}
+	}
+
+	// Render-only Pretext-style arithmetic soft-reflow preview for normal
+	// screens while ResizeByConn holds the VT grid at a different column width.
+	// Stay on the authoritative grid while selection, search matches, hovered
+	// links, IME composition, or Kitty images are active so highlights, preedit
+	// placement, and pointer hit-testing remain exact.
+	hasSel := false
+	for i := range v.lines {
+		if v.lines[i].sel {
+			hasSel = true
+			break
+		}
+	}
+	wantPreview := t.opts.ResizeByConn && reflowPreview && !altScreen &&
+		v.cols > 0 && cols > 0 && v.cols != cols && len(v.lines) > 0 &&
+		!hasSel && len(v.matches) == 0 && v.preedit == "" && !v.hover.on() &&
+		len(v.images) == 0 && len(v.virtual) == 0
+	previewRepaint := false
+	if wantPreview {
+		if !v.preview.active || v.preview.cols != v.cols || v.rows != oldRows || anyMoved || cur != oldCursor {
+			v.layoutPreview(v.cols)
+			v.preview.active = true
+			previewRepaint = true
+		}
+	} else if v.preview.active {
+		v.preview.active = false
+		previewRepaint = true
+	}
+
+	// The rows' elements: as many as the rows shown, which paint again where
 	// they changed.
-	v.rows0.Set(len(v.lines))
+	displayRows := len(v.lines)
+	if v.preview.active {
+		displayRows = len(v.preview.rows)
+	}
+	v.rows0.Set(displayRows)
 	repaint := func(y int) {
 		if y >= 0 && y < len(v.rowEls) {
 			v.rowEls[y].Repaint()
 		}
 	}
-	if prev == nil {
-		for y := range v.lines {
+	repaintAll := prev == nil || top != oldTop || previewRepaint
+	if viewBoxChanged || top != oldTop || previewRepaint {
+		v.root.Repaint()
+	}
+	if repaintAll {
+		for y := range displayRows {
 			repaint(y)
 		}
 		if v.painter != nil {
@@ -774,14 +837,22 @@ func (v *view) update(now time.Time, all bool) {
 	}
 	look := v.cursorLook()
 	if look != v.shownCursor {
-		repaint(v.shownCursor.cursor.Y)
-		repaint(look.cursor.Y)
+		if v.preview.active {
+			repaint(v.shownPreviewCursorY)
+			repaint(v.preview.cursorY)
+			v.shownPreviewCursorY = v.preview.cursorY
+		} else {
+			repaint(v.shownCursor.cursor.Y)
+			repaint(look.cursor.Y)
+		}
 		v.shownCursor = look
 		if v.painter != nil {
 			// The CursorPainter's layers.
 			v.root.Repaint()
 			v.overlay.Repaint()
 		}
+	} else if v.preview.active {
+		v.shownPreviewCursorY = v.preview.cursorY
 	}
 	// The search's matches, the hovered link and the images.
 	if !slices.Equal(oldMatches, v.matches) {
@@ -824,7 +895,7 @@ func (v *view) update(now time.Time, all bool) {
 	if !v.focused {
 		ol.preedit = ""
 	}
-	if ol != v.shownOverlay || all {
+	if ol != v.shownOverlay || all || viewBoxChanged || previewRepaint {
 		v.shownOverlay = ol
 		v.overlay.Repaint()
 	}
