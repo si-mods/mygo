@@ -173,8 +173,10 @@ func (c *frameCost) read(ctx uintptr) {
 	}
 }
 
-// add takes in what a frame cost.
+// add takes in what a frame cost, clamped so a single cold-start or GC spike
+// does not keep low-latency presentation disabled for dozens of light frames.
 func (c *frameCost) add(cost time.Duration) {
+	cost = min(cost, 2*c.refreshPeriod())
 	c.estimate = max(cost, time.Duration(float64(c.estimate)*costFade))
 }
 
