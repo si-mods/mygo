@@ -179,7 +179,7 @@ func (v *view) layoutPreview(targetCols int) {
 // drawPreviewRow paints preview visual row y by translating cached runs,
 // backgrounds, boxes, and decorations from v.lines without re-shaping.
 func (v *view) drawPreviewRow(p *ui.Painter, y int, r ui.Rect) {
-	if y < 0 || y >= len(v.preview.rows) {
+	if y < v.preview.top || y < 0 || y >= len(v.preview.rows) {
 		return
 	}
 	v.painted++

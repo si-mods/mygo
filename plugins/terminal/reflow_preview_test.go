@@ -319,6 +319,49 @@ func TestReflowPreviewCursorWrapsAtExactWidth(t *testing.T) {
 	}
 }
 
+func TestReflowPreviewSkipsRowsAboveTop(t *testing.T) {
+	loadLib(t)
+	conn := newRecordingPipe()
+	term, err := New(Options{Conn: conn, ResizeByConn: true, ReflowPreview: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	term.Resize(40, 8)
+	for i := range 8 {
+		term.Feed(fmt.Appendf(nil, "row %d abcdefghijklmnopqrstuvwxyz012345\r\n", i))
+	}
+
+	wSig := ui.NewSignal(float32(420))
+	tt := newTester(func() {
+		View(term).Style(style.Dynamic(func() style.Attr {
+			return style.Of(style.Width(wSig.Get()), style.Height(160))
+		}))
+	}, 500, 200)
+	tt.Frame()
+	tt.Frame()
+
+	v := term.v
+	term.Resize(v.cols, v.rows)
+	tt.Frame()
+	tt.Frame()
+
+	// Narrow the view so wrapped preview rows exceed v.rows and v.preview.top > 0.
+	narrowW := float32(14*v.cellW+2*v.ox) / v.scale
+	wSig.Set(narrowW)
+	tt.Frame()
+	tt.Frame()
+
+	if !v.preview.active || v.preview.top <= 0 {
+		t.Fatalf("expected active preview with top > 0, got active=%v top=%d rows=%d v.rows=%d", v.preview.active, v.preview.top, len(v.preview.rows), v.rows)
+	}
+	paintedBefore := v.painted
+	v.drawPreviewRow(nil, v.preview.top-1, ui.Rect{})
+	if v.painted != paintedBefore {
+		t.Fatalf("row above preview.top (%d) was painted instead of skipped", v.preview.top-1)
+	}
+}
+
 func BenchmarkLayoutPreview(b *testing.B) {
 	if err := Load(); err != nil {
 		b.Skip(err)
