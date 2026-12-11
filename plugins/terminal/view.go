@@ -209,6 +209,7 @@ func (t *Terminal) viewOf(c *ui.Context) *view {
 	v.box, v.pscale = ui.Rect{}, 0
 	v.lines = v.lines[:0]
 	v.preview.active = false
+	v.preview.kind = previewNone
 	draw := v.invalidate
 	t.draw.Store(&draw)
 	return v
@@ -672,6 +673,7 @@ func (v *view) update(now time.Time, all bool) {
 		t.mu.Unlock()
 		v.lines = v.lines[:0]
 		v.preview.active = false
+		v.preview.kind = previewNone
 		v.root.Repaint()
 		v.rows0.Set(0)
 		return
@@ -679,6 +681,7 @@ func (v *view) update(now time.Time, all bool) {
 	t.viewResize(gridSize{v.cols, v.rows, v.cellW, v.cellH})
 	reflowPreview := t.reflowPreview
 	altScreen := t.term.AltScreen()
+	mouseTracked := v.mouseTracked()
 	if v.ticking && v.gesture != nil {
 		v.autoscroll()
 	}
@@ -764,11 +767,13 @@ func (v *view) update(now time.Time, all bool) {
 		}
 	}
 
-	// Render-only Pretext-style arithmetic soft-reflow preview for normal
-	// screens while ResizeByConn holds the VT grid at a different column width.
-	// Stay on the authoritative grid while selection, search matches, hovered
-	// links, IME composition, or Kitty images are active so highlights, preedit
-	// placement, and pointer hit-testing remain exact.
+	// Render-only Pretext-style preview while ResizeByConn holds the VT grid at
+	// a different column width: normal shell output soft-reflows, whereas
+	// alternate-screen, mouse-tracked, and box-drawn TUIs stretch status bars
+	// and pin right-edge borders without breaking fixed layouts. Stay on the
+	// authoritative grid while selection, search matches, hovered links, IME
+	// composition, or Kitty images are active so highlights, preedit placement,
+	// and pointer hit-testing remain exact.
 	hasSel := false
 	for i := range v.lines {
 		if v.lines[i].sel {
@@ -776,26 +781,40 @@ func (v *view) update(now time.Time, all bool) {
 			break
 		}
 	}
-	wantPreview := t.opts.ResizeByConn && reflowPreview && !altScreen &&
+	canPreview := t.opts.ResizeByConn && reflowPreview &&
 		v.cols > 0 && cols > 0 && v.cols != cols && len(v.lines) > 0 &&
 		!hasSel && len(v.matches) == 0 && v.preedit == "" && !v.hover.on() &&
 		len(v.images) == 0 && len(v.virtual) == 0
+	wantKind := previewNone
+	if canPreview {
+		if altScreen || mouseTracked || looksLikeFixedLayout(v.lines, cols) {
+			wantKind = previewTUI
+		} else {
+			wantKind = previewReflow
+		}
+	}
 	previewRepaint := false
-	if wantPreview {
-		if !v.preview.active || v.preview.cols != v.cols || v.rows != oldRows || anyMoved || cur != oldCursor {
-			v.layoutPreview(v.cols)
+	if wantKind != previewNone {
+		if !v.preview.active || v.preview.kind != wantKind || v.preview.cols != v.cols || v.rows != oldRows || top != oldTop || anyMoved || cur != oldCursor {
+			if wantKind == previewTUI {
+				v.layoutTUIPreview(v.cols)
+			} else {
+				v.layoutPreview(v.cols)
+			}
+			v.preview.kind = wantKind
 			v.preview.active = true
 			previewRepaint = true
 		}
 	} else if v.preview.active {
 		v.preview.active = false
+		v.preview.kind = previewNone
 		previewRepaint = true
 	}
 
 	// The rows' elements: as many as the rows shown, which paint again where
 	// they changed.
 	displayRows := len(v.lines)
-	if v.preview.active {
+	if v.preview.active && v.preview.kind == previewReflow {
 		displayRows = len(v.preview.rows)
 	}
 	v.rows0.Set(displayRows)

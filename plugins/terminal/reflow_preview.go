@@ -22,14 +22,18 @@ type previewRow struct {
 }
 
 // reflowPreviewState holds reusable zero-allocation buffers for render-only
-// soft-reflow preview during live resizes when ResizeByConn keeps the VT grid
-// at its previous column width.
+// preview during live resizes when ResizeByConn keeps the VT grid at its
+// previous column width: either arithmetic soft-reflow (previewReflow) for
+// normal shell output, or structural edge-stretch/pinning (previewTUI) for
+// alternate-screen, mouse-tracked, and box-drawn TUIs.
 type reflowPreviewState struct {
 	active  bool
+	kind    previewKind
 	cols    int
 	top     int
 	rows    []previewRow
 	segs    []previewSeg
+	tuiRows []tuiRowPlan
 	cursorX int
 	cursorY int
 }

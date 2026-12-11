@@ -63,7 +63,7 @@ func (c CursorPaint) DrawText(p *ui.Painter, r ui.Rect, col style.Color) {
 	p.Clip(r, 0, func() {
 		y0 := max(int((r.Y-c.oy)/c.ch), 0)
 		x0, x1 := int((r.X-c.ox)/c.cw)-1, int((r.X+r.W-c.ox)/c.cw)+1
-		if v.preview.active {
+		if v.preview.active && v.preview.kind == previewReflow {
 			y1 := min(int((r.Y+r.H-c.oy)/c.ch), len(v.preview.rows)-1)
 			for y := y0; y <= y1; y++ {
 				ry := c.oy + float32(y)*c.ch

@@ -210,8 +210,11 @@ func TestReflowPreviewSkipsAltScreen(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	if v.preview.active {
-		t.Fatalf("reflow preview must stay inactive on alternate screen")
+	if v.preview.kind != previewTUI {
+		t.Fatalf("expected alternate screen to use previewTUI instead of text soft-reflow, got kind=%v active=%v", v.preview.kind, v.preview.active)
+	}
+	if len(v.preview.rows) != 0 {
+		t.Fatalf("alt-screen preview must not build soft-reflow rows, got %d", len(v.preview.rows))
 	}
 	if v.built != builtBefore {
 		t.Fatalf("alt-screen view box resize rebuilt rows: built %d -> %d", builtBefore, v.built)

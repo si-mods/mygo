@@ -661,7 +661,11 @@ func (v *view) drawRow(p *ui.Painter, y int, r ui.Rect) {
 		return
 	}
 	if v.preview.active {
-		v.drawPreviewRow(p, y, r)
+		if v.preview.kind == previewTUI {
+			v.drawTUIPreviewRow(p, y, r)
+		} else {
+			v.drawPreviewRow(p, y, r)
+		}
 		return
 	}
 	if y >= len(v.lines) {
@@ -797,7 +801,11 @@ func (v *view) searchColors() (match, matchText, sel, selText style.Color) {
 // corners.
 func (v *view) extendPadding(p *ui.Painter, r ui.Rect, ox, oy, cw, ch float32) {
 	if v.preview.active {
-		v.extendPreviewPadding(p, r, ox, oy, cw, ch)
+		if v.preview.kind == previewTUI {
+			v.extendTUIPreviewPadding(p, r, ox, oy, cw, ch)
+		} else {
+			v.extendPreviewPadding(p, r, ox, oy, cw, ch)
+		}
 		return
 	}
 	if len(v.lines) == 0 {
