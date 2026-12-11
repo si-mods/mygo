@@ -264,8 +264,11 @@ func TestDWriteWrapCJKFuzz(t *testing.T) {
 }
 
 func TestDWriteMeasureHeightCJK(t *testing.T) {
-	chunks := []string{"优化桌面端面板缩放响应，", "参考pretext思路。", "混合Latin与中文排版", "终端网格", "缓存分段宽度"}
-	styles := []Style{{Size: 13}, {Size: 14, Family: "Microsoft YaHei"}, {Size: 13, Family: "Segoe UI"}}
+	chunks := []string{
+		"优化桌面端面板缩放响应，", "参考pretext思路。", "混合Latin与中文排版", "终端网格", "缓存分段宽度",
+		"plain latin words spanning a whole line without any ideographs at all ",
+	}
+	styles := []Style{{Size: 13}, {Size: 14, Family: "Microsoft YaHei"}, {Size: 13, Family: "Segoe UI"}, {Size: 13, Family: "Arial"}}
 	rng := rand.New(rand.NewPCG(9, 10))
 	s := newSystem()
 	measured := 0

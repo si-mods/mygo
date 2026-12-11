@@ -2,14 +2,17 @@
 
 package text
 
-import "slices"
+import (
+	"math"
+	"slices"
+)
 
 // DirectWrite's wrapping from one line (wrap.go). DirectWrite lays a text out
 // again at each width, a text layout of its own with its runs analyzed and
-// shaped anew. A plain Latin text wrapped across widths is shaped once into
-// one line instead, kept while frames wrap it, and its lines take their
-// glyphs from it. A line DirectWrite could break otherwise has the whole text
-// laid out by DirectWrite.
+// shaped anew. Plain Latin and safe CJK/mixed paragraphs wrapped across widths
+// are shaped once into one line instead, kept while frames wrap them, and
+// their lines take their glyphs from it. A line DirectWrite could break
+// otherwise has the whole text laid out by DirectWrite.
 
 // wholeKey is a text of a text format (formatKey), which its hash stands for.
 type wholeKey struct {
@@ -18,7 +21,7 @@ type wholeKey struct {
 }
 
 // keptWhole is a text shaped into one line, nil when it does not come out
-// as one run with a glyph for each rune, kept across frames.
+// with a glyph for each rune from left to right, kept across frames.
 type keptWhole struct {
 	text  []rune
 	whole *shapedWhole
@@ -70,6 +73,7 @@ func (e *dwrite) wrapWhole(text []rune, style Style, width float32) []shapedLine
 	for start := 0; start < n; {
 		end, pen, plain := start, w.pens[start], true
 		last := rune(0) // the last character of the last segment that fits
+		hadSpace := false
 		for i := start; i < n; {
 			segEnd, next, segPlain := nextWrapSegment(text, i)
 			fits := w.pens[segEnd]-pen <= limit
@@ -80,10 +84,11 @@ func (e *dwrite) wrapWhole(text []rune, style Style, width float32) []shapedLine
 			if segEnd > i {
 				last = text[segEnd-1]
 			}
+			hadSpace = next > segEnd
 			i = next
 			end = i
 		}
-		if end == start || end < n && (!plain || !breaksAcross(last, text[end])) {
+		if end == start || end < n && (!plain || !breaksAcross(last, text[end], hadSpace)) {
 			// The first segment does not fit, the next may break inside, or
 			// the boundary before it may not break.
 			return nil
@@ -155,8 +160,8 @@ func (e *dwrite) wrapWhole(text []rune, style Style, width float32) []shapedLine
 // do. Unicode's line breaking keeps an opening bracket with what follows it
 // across spaces, and a quotation mark with an opening bracket after it
 // (UAX #14, LB14 and LB15).
-func breaksAcross(last, next rune) bool {
-	if isCJKNoEnd(next) && last != 0 && last != ' ' && !isCJKChar(last) {
+func breaksAcross(last, next rune, hadSpace bool) bool {
+	if !hadSpace && isCJKNoEnd(next) && last != 0 && !isCJKChar(last) {
 		// UAX #14 LB30: DirectWrite keeps Latin words attached to an adjacent
 		// opening CJK bracket without an intervening space (e.g. "MyGo（").
 		return false
@@ -176,17 +181,16 @@ func breaksAcross(last, next rune) bool {
 func (e *dwrite) shapeWhole(text []rune, style Style) *shapedWhole {
 	lines := e.shapeText(text, style, nil, 0, false, false)
 	n := len(text)
-	if len(lines) != 1 || len(lines[0].runs) == 0 || lines[0].runs[0].font == nil {
+	if len(lines) != 1 || len(lines[0].runs) == 0 || lines[0].runs[0].font == nil || len(lines[0].runs) > math.MaxUint16 {
 		return nil
 	}
 	font := lines[0].runs[0].font
-	w := &shapedWhole{font: font, maxFont: font, ids: make([]uint32, n), advances: make([]float32, n), pens: make([]float64, n+1)}
+	w := &shapedWhole{font: font, sameMetrics: true, ids: make([]uint32, n), advances: make([]float32, n), pens: make([]float64, n+1)}
 	multiFont := false
 	multiRun := len(lines[0].runs) > 1
 	if multiRun {
 		w.runIDs = make([]uint16, n)
 	}
-	maxAscent, maxDescent := font.Ascent, font.Descent
 	i := 0
 	for rIdx, run := range lines[0].runs {
 		if run.font == nil || run.start != i {
@@ -199,11 +203,8 @@ func (e *dwrite) shapeWhole(text []rune, style Style) *shapedWhole {
 				w.fonts[k] = font
 			}
 		}
-		if run.font.Ascent > maxAscent {
-			maxAscent = run.font.Ascent
-		}
-		if run.font.Descent > maxDescent {
-			maxDescent = run.font.Descent
+		if run.font.Ascent != font.Ascent || run.font.Descent != font.Descent {
+			w.sameMetrics = false
 		}
 		for _, g := range run.glyphs {
 			if i == n || g.Cluster != i || g.Y != 0 || g.RTL || g.Font != run.font {
@@ -224,17 +225,6 @@ func (e *dwrite) shapeWhole(text []rune, style Style) *shapedWhole {
 	}
 	if i != n {
 		return nil
-	}
-	if multiFont {
-		// Find a single run font that dominates both maxAscent and maxDescent
-		// for exact MeasureHeight agreement; if none does, clear maxFont.
-		w.maxFont = nil
-		for _, run := range lines[0].runs {
-			if run.font.Ascent == maxAscent && run.font.Descent == maxDescent {
-				w.maxFont = run.font
-				break
-			}
-		}
 	}
 	w.pens[n] = w.pens[n-1] + float64(w.advances[n-1])
 	return w
@@ -275,7 +265,7 @@ func (e *dwrite) measureWrappedLines(text []rune, style Style, width float32, rt
 	}
 	kept.used = e.frame
 	w := kept.whole
-	if w.fonts != nil && w.maxFont == nil {
+	if w.fonts != nil && !w.sameMetrics {
 		return 0, nil, false
 	}
 	n := len(text)
@@ -285,6 +275,7 @@ func (e *dwrite) measureWrappedLines(text []rune, style Style, width float32, rt
 	for start := 0; start < n; {
 		end, pen, plain := start, w.pens[start], true
 		last := rune(0)
+		hadSpace := false
 		for i := start; i < n; {
 			segEnd, next, segPlain := nextWrapSegment(text, i)
 			fits := w.pens[segEnd]-pen <= limit
@@ -295,14 +286,15 @@ func (e *dwrite) measureWrappedLines(text []rune, style Style, width float32, rt
 			if segEnd > i {
 				last = text[segEnd-1]
 			}
+			hadSpace = next > segEnd
 			i = next
 			end = i
 		}
-		if end == start || end < n && (!plain || !breaksAcross(last, text[end])) {
+		if end == start || end < n && (!plain || !breaksAcross(last, text[end], hadSpace)) {
 			return 0, nil, false
 		}
 		lines++
 		start = end
 	}
-	return lines, w.maxFont, true
+	return lines, w.font, true
 }

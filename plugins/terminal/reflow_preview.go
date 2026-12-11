@@ -152,6 +152,11 @@ func (v *view) layoutPreview(targetCols int) {
 
 			if curInView && curY == r && !cursorMapped {
 				extra := max(curX-rowEnd, 0)
+				if dstX+extra >= targetCols && dstX > 0 {
+					remBefore := targetCols - dstX
+					flushRow()
+					extra = max(extra-remBefore, 0)
+				}
 				p.cursorX = min(dstX+extra, targetCols-1)
 				p.cursorY = len(p.rows)
 				cursorMapped = true
@@ -290,4 +295,102 @@ func drawPreviewSegmentText(p *ui.Painter, v *view, src *rowCache, x0, x1 int, s
 			v.drawDeco(p, dd, segOX, ry, cw, ch, base)
 		}
 	}
+}
+
+// extendPreviewPadding mirrors extendPadding using preview visual rows and
+// v.preview.top so PaddingExtend / PaddingExtendAlways stays aligned with
+// soft-reflowed rows during live resize.
+func (v *view) extendPreviewPadding(p *ui.Painter, r ui.Rect, ox, oy, cw, ch float32) {
+	if len(v.preview.rows) == 0 {
+		return
+	}
+	always := v.t.opts.PaddingColor == PaddingExtendAlways
+	cols := v.preview.cols
+	if cols <= 0 {
+		cols = v.cols
+	}
+	left, right := r.X, r.X+r.W
+	gx1 := ox + float32(cols)*cw
+	top := min(v.preview.top, len(v.preview.rows)-1)
+	rowExtends := func(prow previewRow) bool {
+		if always {
+			return true
+		}
+		segs := v.preview.segs[prow.segStart:prow.segEnd]
+		if len(segs) == 0 {
+			return false
+		}
+		covered := 0
+		for _, seg := range segs {
+			if !v.lines[seg.srcRow].filled {
+				return false
+			}
+			covered += int(seg.srcX1 - seg.srcX0)
+		}
+		return covered >= cols
+	}
+	for y := top; y < len(v.preview.rows); y++ {
+		prow := v.preview.rows[y]
+		if !rowExtends(prow) {
+			continue
+		}
+		segs := v.preview.segs[prow.segStart:prow.segEnd]
+		if len(segs) == 0 {
+			continue
+		}
+		ry := oy + float32(y)*ch
+		first := segs[0]
+		if first.dstX == 0 && ox > left {
+			src := &v.lines[first.srcRow]
+			for _, b := range src.bgs {
+				if !b.cursor && b.x0 <= int(first.srcX0) && b.x1 > int(first.srcX0) {
+					p.Fill(ui.Rect{X: left, Y: ry, W: ox - left, H: ch}, b.c, 0)
+					break
+				}
+			}
+		}
+		last := segs[len(segs)-1]
+		lastEnd := int(last.dstX) + int(last.srcX1-last.srcX0)
+		if lastEnd >= cols && right > gx1 {
+			src := &v.lines[last.srcRow]
+			endCol := int(last.srcX1) - 1
+			for _, b := range src.bgs {
+				if !b.cursor && b.x0 <= endCol && b.x1 > endCol {
+					p.Fill(ui.Rect{X: gx1, Y: ry, W: right - gx1, H: ch}, b.c, 0)
+					break
+				}
+			}
+		}
+	}
+	vertical := func(prow previewRow, y0, y1 float32) {
+		if y1 <= y0 || !rowExtends(prow) {
+			return
+		}
+		for _, seg := range v.preview.segs[prow.segStart:prow.segEnd] {
+			src := &v.lines[seg.srcRow]
+			sx0, sx1 := int(seg.srcX0), int(seg.srcX1)
+			for _, b := range src.bgs {
+				if b.cursor {
+					continue
+				}
+				bx0 := max(b.x0, sx0)
+				bx1 := min(b.x1, sx1)
+				if bx1 <= bx0 {
+					continue
+				}
+				dx0 := int(seg.dstX) + (bx0 - sx0)
+				dx1 := int(seg.dstX) + (bx1 - sx0)
+				x0, x1 := ox+float32(dx0)*cw, ox+float32(dx1)*cw
+				if dx0 == 0 {
+					x0 = left
+				}
+				if dx1 >= cols {
+					x1 = right
+				}
+				p.Fill(ui.Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}, b.c, 0)
+			}
+		}
+	}
+	vertical(v.preview.rows[top], r.Y, oy)
+	vertical(v.preview.rows[len(v.preview.rows)-1], oy+float32(len(v.preview.rows)-top)*ch, r.Y+r.H)
 }

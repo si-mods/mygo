@@ -582,8 +582,8 @@ type Terminal struct {
 	deferredSize  gridSize
 	hasDeferred   bool
 	events        events
-	closed  bool
-	clipOut []string // what programs copied, for the view to write
+	closed        bool
+	clipOut       []string // what programs copied, for the view to write
 
 	// input follows ConPTY's win32-input-mode (DEC private mode 9001),
 	// which keys are sent in while it is on (encodeWin32Key).
@@ -1506,8 +1506,6 @@ func (t *Terminal) SetDeferResize(on bool) {
 		return
 	}
 	t.deferResize = on
-	var flush gridSize
-	doFlush := false
 	if !on && t.hasDeferred {
 		t.hasDeferred = false
 		if t.term != nil && t.opts.ResizeByConn && sizedConn(t.src) && t.deferredSize != (gridSize{}) {
@@ -1517,16 +1515,11 @@ func (t *Terminal) SetDeferResize(on bool) {
 			}
 			if t.deferredSize != t.asked {
 				t.asked = t.deferredSize
-				flush = t.deferredSize
-				doFlush = true
+				t.resizeConn(t.src, t.deferredSize)
 			}
 		}
 	}
-	src := t.src
 	t.mu.Unlock()
-	if doFlush {
-		t.resizeConn(src, flush)
-	}
 	t.redraw()
 }
 

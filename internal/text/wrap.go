@@ -50,16 +50,16 @@ type wrapFont struct {
 // shapedWhole is a text shaped into one line: for each rune its glyph, its
 // advance, and the pen before it, with the pen at the end. When a single-line
 // paragraph spans multiple fallback fonts (for example Latin + CJK), fonts
-// records the font per rune and maxFont holds the font whose metrics bound
-// ascent and descent across all runs (or nil when no single font dominates).
+// records the font per rune and sameMetrics reports whether every run shares
+// identical ascent and descent (required for exact per-line MeasureHeight).
 type shapedWhole struct {
-	font     *Font
-	fonts    []*Font
-	runIDs   []uint16 // non-nil when single-line shaping had >1 non-space run (preserves engine run splits)
-	maxFont  *Font
-	ids      []uint32
-	advances []float32
-	pens     []float64
+	font        *Font
+	fonts       []*Font
+	runIDs      []uint16 // non-nil when single-line shaping had >1 non-space run (preserves engine run splits)
+	sameMetrics bool
+	ids         []uint32
+	advances    []float32
+	pens        []float64
 }
 
 func (w *shapedWhole) fontAt(i int) *Font {

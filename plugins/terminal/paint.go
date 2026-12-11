@@ -796,6 +796,10 @@ func (v *view) searchColors() (match, matchText, sel, selText style.Color) {
 // and the top and the bottom rows' above and below the grid, out to the
 // corners.
 func (v *view) extendPadding(p *ui.Painter, r ui.Rect, ox, oy, cw, ch float32) {
+	if v.preview.active {
+		v.extendPreviewPadding(p, r, ox, oy, cw, ch)
+		return
+	}
 	if len(v.lines) == 0 {
 		return
 	}

@@ -248,13 +248,22 @@ func TestSetDeferResizeCoalescesAndSkipsUnchanged(t *testing.T) {
 		tt.Frame()
 		tt.Frame()
 	}
-	time.Sleep(20 * time.Millisecond)
+	term.mu.Lock()
+	askedWhileDeferred := term.asked
+	hasDeferred := term.hasDeferred
+	term.mu.Unlock()
+	if !hasDeferred {
+		t.Fatal("expected hasDeferred=true during deferred drag")
+	}
+	if askedWhileDeferred.cols != startCols || askedWhileDeferred.rows != startRows {
+		t.Fatalf("term.asked changed while deferred: %dx%d -> %dx%d", startCols, startRows, askedWhileDeferred.cols, askedWhileDeferred.rows)
+	}
 	if got := conn.count(); got != initialCount {
 		t.Fatalf("Conn.Resize called while deferred: %d -> %d", initialCount, got)
 	}
 
 	term.SetDeferResize(false)
-	finalCols, _ := conn.waitResize(t)
+	finalCols, finalRows := conn.waitResize(t)
 	if got := conn.count(); got != initialCount+1 {
 		t.Fatalf("expected exactly 1 flushed resize on release, got %d (was %d)", got, initialCount)
 	}
@@ -272,9 +281,41 @@ func TestSetDeferResizeCoalescesAndSkipsUnchanged(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 	term.SetDeferResize(false)
-	time.Sleep(20 * time.Millisecond)
-	if got := conn.count(); got != beforeNoop {
-		t.Fatalf("drag ending at same size sent spurious resize: %d -> %d (startRows=%d)", beforeNoop, got, startRows)
+	// Trigger a subsequent fence resize to drain tellConn deterministically and
+	// prove the no-op drag emitted no intermediate resize.
+	wSig.Set(340)
+	tt.Frame()
+	tt.Frame()
+	fenceCols, _ := conn.waitResize(t)
+	if got := conn.count(); got != beforeNoop+1 {
+		t.Fatalf("drag ending at same size sent spurious resize: count %d, want %d (final=%dx%d fenceCols=%d)", got, beforeNoop+1, finalCols, finalRows, fenceCols)
+	}
+}
+
+func TestReflowPreviewCursorWrapsAtExactWidth(t *testing.T) {
+	loadLib(t)
+	conn := newRecordingPipe()
+	term, err := New(Options{Conn: conn, ResizeByConn: true, ReflowPreview: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	term.Resize(40, 10)
+	// Write exactly 10 characters so the cursor sits at col 10 (right after them).
+	// When preview width is 10, the cursor must wrap onto (0, row 1) rather than
+	// clamping back onto col 9 of row 0.
+	term.Feed([]byte("0123456789"))
+
+	tt := newTester(func() {
+		View(term).Style(style.Of(style.Width(420), style.Height(260)))
+	}, 500, 300)
+	tt.Frame()
+	tt.Frame()
+
+	v := term.v
+	v.layoutPreview(10)
+	if v.preview.cursorX != 0 || v.preview.cursorY != 1 {
+		t.Fatalf("cursor at exact wrap width = (%d,%d), want (0,1)", v.preview.cursorX, v.preview.cursorY)
 	}
 }
 

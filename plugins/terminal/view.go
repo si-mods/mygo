@@ -208,6 +208,7 @@ func (t *Terminal) viewOf(c *ui.Context) *view {
 	v.blinkStart = c.Now()
 	v.box, v.pscale = ui.Rect{}, 0
 	v.lines = v.lines[:0]
+	v.preview.active = false
 	draw := v.invalidate
 	t.draw.Store(&draw)
 	return v
@@ -318,12 +319,13 @@ type view struct {
 	// What the rows and the overlay last painted of what is not in the
 	// rows' caches, to paint again what changed: the cursor, the search's
 	// matches, the hovered link, the images, and the overlay's state.
-	shownCursor  cursorLook
-	shownMatches []matchSpan
-	shownHover   linkSpan
-	shownImages  []shownImage
-	shownVirtual int
-	shownOverlay overlayLook
+	shownCursor         cursorLook
+	shownPreviewCursorY int
+	shownMatches        []matchSpan
+	shownHover          linkSpan
+	shownImages         []shownImage
+	shownVirtual        int
+	shownOverlay        overlayLook
 
 	keys    *vt.KeyEncoder
 	mouse   *vt.MouseEncoder
@@ -764,8 +766,19 @@ func (v *view) update(now time.Time, all bool) {
 
 	// Render-only Pretext-style arithmetic soft-reflow preview for normal
 	// screens while ResizeByConn holds the VT grid at a different column width.
+	// Stay on the authoritative grid while selection, search matches, hovered
+	// links, IME composition, or Kitty images are active so highlights, preedit
+	// placement, and pointer hit-testing remain exact.
+	hasSel := false
+	for i := range v.lines {
+		if v.lines[i].sel {
+			hasSel = true
+			break
+		}
+	}
 	wantPreview := t.opts.ResizeByConn && reflowPreview && !altScreen &&
 		v.cols > 0 && cols > 0 && v.cols != cols && len(v.lines) > 0 &&
+		!hasSel && len(v.matches) == 0 && v.preedit == "" && !v.hover.on() &&
 		len(v.images) == 0 && len(v.virtual) == 0
 	previewRepaint := false
 	if wantPreview {
@@ -824,14 +837,22 @@ func (v *view) update(now time.Time, all bool) {
 	}
 	look := v.cursorLook()
 	if look != v.shownCursor {
-		repaint(v.shownCursor.cursor.Y)
-		repaint(look.cursor.Y)
+		if v.preview.active {
+			repaint(v.shownPreviewCursorY)
+			repaint(v.preview.cursorY)
+			v.shownPreviewCursorY = v.preview.cursorY
+		} else {
+			repaint(v.shownCursor.cursor.Y)
+			repaint(look.cursor.Y)
+		}
 		v.shownCursor = look
 		if v.painter != nil {
 			// The CursorPainter's layers.
 			v.root.Repaint()
 			v.overlay.Repaint()
 		}
+	} else if v.preview.active {
+		v.shownPreviewCursorY = v.preview.cursorY
 	}
 	// The search's matches, the hovered link and the images.
 	if !slices.Equal(oldMatches, v.matches) {
