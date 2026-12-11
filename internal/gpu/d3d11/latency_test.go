@@ -168,3 +168,46 @@ func TestUnchangedFrameWaitsForRefresh(t *testing.T) {
 		t.Fatal("woken twice")
 	}
 }
+
+// TestWaitRefreshBoundsByRefreshPeriod checks that waitRefresh paces unchanged
+// frames using the display's actual refresh period ([period/2, period]) rather
+// than hardcoding 60 Hz or stalling up to four refreshes on a quiet desktop.
+func TestWaitRefreshBoundsByRefreshPeriod(t *testing.T) {
+	defer func(f func(_, _ time.Duration)) { awaitRefresh = f }(awaitRefresh)
+	bounds := make(chan [2]time.Duration, 1)
+	awaitRefresh = func(least, most time.Duration) {
+		bounds <- [2]time.Duration{least, most}
+	}
+	for _, period := range []time.Duration{16 * time.Millisecond, 7 * time.Millisecond} {
+		posted := make(chan func(), 1)
+		r := &Renderer{post: func(f func()) { posted <- f }}
+		r.refreshedLater = func() { r.post(r.refreshed) }
+		r.awaitLater = r.refresher.await
+		r.cost.period = period
+		r.waitRefresh()
+		got := wait.For(t, "waitRefresh bounds", bounds)
+		want := [2]time.Duration{period / 2, period}
+		if got != want {
+			t.Fatalf("period %v: waitRefresh bounds = %v, want %v", period, got, want)
+		}
+		wait.For(t, "refreshed callback", posted)()
+		r.refresher.stop()
+	}
+}
+
+// TestFrameCostOutlierClamped checks that a single startup or GC spike does
+// not keep low-latency presentation disabled for dozens of light frames.
+func TestFrameCostOutlierClamped(t *testing.T) {
+	c := frameCost{period: 16 * time.Millisecond}
+	c.add(time.Second)
+	if c.fits() {
+		t.Fatal("expected fits() to be false right after a slow frame")
+	}
+	frames := 0
+	for ; !c.fits() && frames < 100; frames++ {
+		c.add(2 * time.Millisecond)
+	}
+	if frames > 25 {
+		t.Fatalf("took %d light frames to recover after a 1s spike, want <= 25", frames)
+	}
+}

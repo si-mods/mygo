@@ -648,7 +648,9 @@ type Terminal struct {
 	rmu       sync.Mutex
 	rs        *vt.RenderState
 	held      bool
+	heldDirty bool
 	heldSince time.Time
+	holdTimer *time.Timer
 
 	draw     atomic.Pointer[func()] // asks for a frame of the view
 	done     chan struct{}
@@ -939,6 +941,7 @@ func (t *Terminal) write(p []byte) {
 	t.mu.Lock()
 	var ev events
 	var title string
+	redraw := true
 	if t.term != nil {
 		if t.opts.ShellIntegration {
 			t.prompt.feed(p)
@@ -952,10 +955,22 @@ func (t *Terminal) write(p []byte) {
 		if ev.title {
 			title = t.term.Title()
 		}
+		t.rmu.Lock()
+		// While a program holds a synchronized update (mode 2026) and nothing
+		// changed before it started (nor is clipboard I/O waiting for the main
+		// thread), skip requesting a frame until the update ends (or the 1 s
+		// holdTimer fires).
+		if t.held && !t.heldDirty && len(t.clipOut) == 0 && len(t.clipReads) == 0 {
+			redraw = false
+		}
+		t.heldDirty = false
+		t.rmu.Unlock()
 	}
 	t.mu.Unlock()
 	t.fire(ev, title)
-	t.redraw()
+	if redraw {
+		t.redraw()
+	}
 }
 
 // leftModes turns off what a program asks of the terminal for itself, as
@@ -1326,6 +1341,12 @@ func (t *Terminal) Close() error {
 		t.timer.Stop()
 	}
 	t.stopAltResizeTimerLocked()
+	t.rmu.Lock()
+	if t.holdTimer != nil {
+		t.holdTimer.Stop()
+		t.holdTimer = nil
+	}
+	t.rmu.Unlock()
 	t.mu.Unlock()
 	var err error
 	switch {
@@ -1622,8 +1643,20 @@ func (t *Terminal) renderHold(held bool) {
 	if held && t.rs != nil {
 		t.rs.Update(t.term)
 		t.heldSince = time.Now()
+		if t.rs.Dirty() != vt.Clean {
+			t.heldDirty = true
+		}
 	}
 	t.held = held
+	if held {
+		if t.holdTimer != nil {
+			t.holdTimer.Stop()
+		}
+		t.holdTimer = time.AfterFunc(time.Second, t.redraw)
+	} else if t.holdTimer != nil {
+		t.holdTimer.Stop()
+		t.holdTimer = nil
+	}
 	t.rmu.Unlock()
 }
 

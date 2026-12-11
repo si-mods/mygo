@@ -303,9 +303,10 @@ term, err := terminal.New(terminal.Options{
   terminal takes it, for the server's terminal to clear (see
   [A server's terminal, shown elsewhere](#a-servers-terminal-shown-elsewhere)).
   It is not asked on a full-screen program's screen.
-- `OnTitle`, `OnExit`, `OnBell` and `OnNotify` run on a goroutine of the
-  terminal when the program sets the title, ends, rings the bell or asks
-  for a desktop notification. They may run before the window that shows
+- `OnTitle`, `OnExit`, `OnBell`, `OnNotify` and `OnProgress` run on a
+  goroutine of the terminal when the program sets the title, ends, rings
+  the bell, asks for a desktop notification or reports its progress (OSC
+  9;4: a state and a percent, -1 when not given). They may run before the window that shows
   the terminal exists, which `NewWindow` makes after `New`: callbacks
   that use the window wait for it, as the terminal example's do (`<-ready`
   before `win`, and `close(ready)` once `NewWindow` set `win`). `Done` is
@@ -317,7 +318,7 @@ term, err := terminal.New(terminal.Options{
   the same either way.
 - `OpenLink` takes the links Command+click opens, on the main thread,
   and with it file paths printed as text too (`/abs/path`, `~/notes.md`,
-  `./a.go`, `src/app.go:12:3`, `main.go:250`, `app.ts(12,3)`,
+  `./a.go`, `docs/`, `src/app.go:12:3`, `main.go:250`, `app.ts(12,3)`,
   `D:\dev\main.go` and `C:/Users/me/a.png` from their drive,
   `app.go#L12C3`, a quoted path with spaces, a path in Chinese prose with
   no space around it), the place in the file as `path:line:col` however
@@ -327,6 +328,15 @@ term, err := terminal.New(terminal.Options{
   does without `OpenLink`. An app opens a remote shell's paths in a
   preview of its own this way, rather than the system opening them
   locally.
+- `LinkPath` decides which file paths printed as text are links, as
+  printed: an app takes those it finds, so that prose such as `and/or`
+  or `w/` is none. Without it every path is, but a directory, one that
+  ends in a slash (`docs/`, `~/`, `docs/:12`), as a word before a slash
+  in prose prints the same. It runs with the terminal locked on every
+  frame the pointer is over the path with Command held, so it answers at
+  once without the disk and calls none of the terminal's methods: an app
+  checks the disk on another goroutine, answers from what it found, and
+  asks for a frame when it finds more.
 - `OnPaste` sees a paste of the clipboard, by the keys, a Paste menu item
   or a secondary click, on the main thread, with every format the
   clipboard holds as a `transfer.Data`, and takes it by returning true:
@@ -390,7 +400,7 @@ returns:
 
 | Action | macOS | Linux and Windows | Windows also |
 | --- | --- | --- | --- |
-| `ActionCopy` | Cmd+C | Ctrl+Shift+C, Ctrl+Insert | Ctrl+C (performable) |
+| `ActionCopy` | Cmd+C (performable) | Ctrl+Shift+C (performable), Ctrl+Insert | Ctrl+C (performable) |
 | `ActionPaste` | Cmd+V | Ctrl+Shift+V, Shift+Insert | Ctrl+V (performable) |
 | `ActionSelectAll` | Cmd+A | Ctrl+Shift+A | |
 | `ActionClearScreen` | Cmd+K | | Ctrl+Shift+K |
@@ -418,16 +428,24 @@ term, err := terminal.New(terminal.Options{Keybinds: []terminal.Keybind{
 ```
 
 A `Performable` binding, as Ghostty's `performable:` prefix, takes the key
-only when its action does something: a copy only with a selection, a
-paste only when the clipboard holds something, clearing the screen and
-scrolling only off a full-screen program's screen; otherwise the key goes
-on to the program, as if unbound: Control+C interrupts when nothing is
-selected. A performable copy also lets go of the selection, so that the
-key's next press interrupts. `ActionClearScreen` clears the scrollback and
-the screen above the cursor's line, which moves to the top with the
-shell's prompt, as Kitty's `clear_terminal to_cursor`, and the context
-menu's Clear does it too; `Terminal.ClearScreen` does the same from code,
-and `Terminal.ClearScrollback` clears the scrollback alone.
+only when its action does something: a copy only with a selection, a paste
+only when the clipboard holds something, clearing the screen and scrolling
+only off a full-screen program's screen; otherwise the key goes on to the
+program, Command too when the encoder writes something for it (Command+C
+with the Kitty keyboard protocol, Command+Home without it; else the app's
+shortcuts get it): Control+C interrupts when nothing is selected, and
+Command+C or Control+Shift+C reaches a program that copies its own
+selection, as one tracking the mouse does. A copy keeps the selection, as
+Ghostty's, but a performable Control and a key that types a character, as
+Windows Terminal's Control+C, lets go of it, so that the key's next press
+interrupts. On macOS the Edit menu's Copy, Paste and Select All, which
+take their keys before the terminal sees them, do what the key does when
+it is bound to their action; a click does the command. `ActionClearScreen`
+clears the scrollback and the screen above the cursor's line, which moves
+to the top with the shell's prompt, as Kitty's `clear_terminal to_cursor`,
+and the context menu's Clear does it too; `Terminal.ClearScreen` does the
+same from code, and `Terminal.ClearScrollback` clears the scrollback
+alone.
 `ActionIgnore` takes the key and does nothing.
 
 A key goes first to `OnKey`, then to the keybinds, then to the program;
@@ -761,7 +779,7 @@ To build libghostty-vt from Ghostty's sources:
 
 ```sh
 git clone https://github.com/ghostty-org/ghostty && cd ghostty
-zig build -Demit-lib-vt -Doptimize=ReleaseFast
+zig build -Demit-lib-vt -Doptimize=fast
 MYGO_GHOSTTY_VT=$PWD/zig-out/lib/libghostty-vt.dylib go run ./examples/terminal
 ```
 
