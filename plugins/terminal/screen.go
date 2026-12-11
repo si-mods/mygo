@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/egoist/mygo/plugins/terminal/internal/vt"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -424,8 +425,8 @@ func (t *Terminal) RenderImage(scale float32) (*image.RGBA, bool) {
 	dipW := max(int(math.Ceil(float64(pixW)/float64(scale))), 1)
 	dipH := max(int(math.Ceil(float64(pixH)/float64(scale))), 1)
 
-	img := ui.Render(func(c *ui.Context) {
-		View(c, t).Fill()
+	img := ui.Render(func() {
+		View(t).Style(style.Width(style.Fill), style.Height(style.Fill))
 	}, dipW, dipH, scale)
 
 	t.mu.Lock()
@@ -454,7 +455,7 @@ func (t *Terminal) RenderImage(scale float32) (*image.RGBA, bool) {
 
 func resolveScreenStyle(s vt.Style, colors vt.Colors, contrast float32) resolved {
 	pal := &colors.Palette
-	col := func(c vt.Color, def vt.RGB) (ui.Color, bool) {
+	col := func(c vt.Color, def vt.RGB) (style.Color, bool) {
 		switch c.Kind {
 		case 1:
 			return color(pal[c.Index]), true
@@ -497,6 +498,6 @@ func screenCursorStyle(s vt.CursorStyle) CursorStyle {
 	return CursorBlock
 }
 
-func rgbaOf(c ui.Color) imgcolor.RGBA {
+func rgbaOf(c style.Color) imgcolor.RGBA {
 	return imgcolor.RGBA{R: c.R, G: c.G, B: c.B, A: c.A}
 }

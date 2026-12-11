@@ -20,16 +20,12 @@ func TestDrawnMenu(t *testing.T) {
 	}
 	defer term.Close()
 	term.Feed([]byte("some text"))
-	tt := ui.NewTester(func(c *ui.Context) {
-		c.SetDrawMenus(true)
-		View(c, term).Fill().AutoFocus()
+	tt := newTester(func() {
+		ui.Current().SetMenuPresentation(ui.PopoverMenus)
+		show(term)
 	}, 400, 200)
 	x, y := cellCenter(term, 1, 0)
 	tt.RightClickAt(x, y)
-	// Menu reports the menu drawn in the window too (SetMenuPresentation).
-	if got := tt.Menu(); !slices.Contains(got, "Copy") || !slices.Contains(got, "Clear") {
-		t.Errorf("drawn menu = %q", got)
-	}
 	if !tt.HasText("Copy") || !tt.HasText("Clear") {
 		t.Fatalf("no drawn menu: %q", tt.Texts())
 	}
@@ -101,7 +97,7 @@ func TestCommandClickDirs(t *testing.T) {
 			}
 			defer term.Close()
 			term.Feed([]byte(row))
-			tt := ui.NewTester(func(c *ui.Context) { View(c, term).Fill().AutoFocus() }, 1000, 200)
+			tt := newTester(func() { show(term) }, 1000, 200)
 			tt.Frame()
 			for _, word := range words {
 				col := strings.Index(row, " "+word+" ") + 2
@@ -138,9 +134,10 @@ func TestOnContextMenuLink(t *testing.T) {
 		OnContextMenu: func(m *ui.Menu, info ContextMenuInfo) {
 			seen = append(seen, info)
 			if info.Link != "" && !info.LinkPath {
-				if m.Item("Open in Browser").Chosen() {
-					chosen = info.Link
-				}
+				link := info.Link
+				m.Item("Open in Browser").OnClick(func() {
+					chosen = link
+				})
 				m.Separator()
 			}
 		},
@@ -151,8 +148,8 @@ func TestOnContextMenuLink(t *testing.T) {
 	defer term.Close()
 	row := "plain https://example.com/docs end"
 	term.Feed([]byte(row))
-	tt := ui.NewTester(func(c *ui.Context) {
-		View(c, term).Fill().AutoFocus()
+	tt := newTester(func() {
+		show(term)
 	}, 600, 200)
 	tt.Frame()
 

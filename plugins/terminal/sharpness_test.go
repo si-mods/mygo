@@ -5,6 +5,7 @@ import (
 	"runtime"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"golang.org/x/image/font/gofont/gomono"
 	"golang.org/x/image/font/gofont/goregular"
@@ -54,7 +55,7 @@ func TestSharpnessWholePixelSnap(t *testing.T) {
 			})
 
 			var line rowCache
-			v.shapeRun(&line, []rune{'i', 'i'}, []int16{0, 1}, []int8{1, 1}, ui.RGB(255, 255, 255), 0)
+			v.shapeRun(&line, []rune{'i', 'i'}, []int16{0, 1}, []int8{1, 1}, style.RGB(255, 255, 255), 0)
 			if len(line.runs) == 0 || len(line.runs[0].glyphs) != 2 {
 				t.Fatalf("scale %g rem %g: expected 2 shaped glyphs", scale, targetRem)
 			}
@@ -72,7 +73,7 @@ func TestSharpnessWholePixelSnap(t *testing.T) {
 			})
 
 			var wideLine rowCache
-			v.shapeRun(&wideLine, []rune{'W'}, []int16{0}, []int8{2}, ui.RGB(255, 255, 255), 0)
+			v.shapeRun(&wideLine, []rune{'W'}, []int16{0}, []int8{2}, style.RGB(255, 255, 255), 0)
 			if len(wideLine.runs) == 0 || len(wideLine.runs[0].glyphs) != 1 {
 				t.Fatalf("scale %g rem %g: expected 1 wide glyph", scale, targetRem)
 			}
@@ -96,7 +97,7 @@ func TestSharpnessWholePixelSnap(t *testing.T) {
 			rawX0 := min(raw[0].X, raw[1].X)
 			wantDelta := raw[1].X - raw[0].X
 			var line rowCache
-			v.shapeRun(&line, combining, []int16{0, 0}, []int8{1, 0}, ui.RGB(255, 255, 255), 0)
+			v.shapeRun(&line, combining, []int16{0, 0}, []int8{1, 0}, style.RGB(255, 255, 255), 0)
 			gs := line.runs[0].glyphs
 			if len(gs) != len(raw) {
 				t.Fatalf("combining group len %d, raw %d", len(gs), len(raw))
@@ -118,7 +119,7 @@ func TestSharpnessWholePixelSnap(t *testing.T) {
 	}
 	defer term.Close()
 	term.Feed([]byte("A中文B"))
-	tt := ui.NewTester(func(c *ui.Context) { View(c, term).Fill() }, 400, 120)
+	tt := newTester(func() { View(term).Style(style.Width(style.Fill), style.Height(style.Fill)) }, 400, 120)
 	for _, scale := range []float32{1.0, 1.25, 1.5} {
 		tt.SetScale(scale)
 		tt.Frame()
@@ -172,10 +173,10 @@ func TestAntialiasingRendering(t *testing.T) {
 		// Pure black text on pure white opaque background so any
 		// subpixel (ClearType) antialiasing shows up as R!=G || G!=B pixels.
 		theme := LightTheme()
-		theme.Foreground = ui.RGB(0, 0, 0)
-		theme.Background = ui.RGB(255, 255, 255)
-		theme.Cursor = ui.RGB(0, 0, 0)
-		theme.CursorText = ui.RGB(255, 255, 255)
+		theme.Foreground = style.RGB(0, 0, 0)
+		theme.Background = style.RGB(255, 255, 255)
+		theme.Cursor = style.RGB(0, 0, 0)
+		theme.CursorText = style.RGB(255, 255, 255)
 		term, err := New(Options{
 			Conn:    newPipe(),
 			Theme:   theme,
@@ -187,7 +188,9 @@ func TestAntialiasingRendering(t *testing.T) {
 		}
 		defer term.Close()
 		term.Feed([]byte("MMMMM"))
-		tt := ui.NewTester(func(c *ui.Context) { View(c, term).Fill().Background(ui.RGB(255, 255, 255)) }, 320, 100)
+		tt := newTester(func() {
+			View(term).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.RGB(255, 255, 255)))
+		}, 320, 100)
 		tt.Frame()
 
 		term.mu.Lock()
@@ -256,7 +259,8 @@ func TestCellWidthRounding(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer term.Close()
-		ui.NewTester(func(c *ui.Context) { View(c, term).Fill() }, 320, 100)
+		tt := newTester(func() { View(term).Style(style.Width(style.Fill), style.Height(style.Fill)) }, 320, 100)
+		tt.Frame()
 		term.mu.Lock()
 		defer term.mu.Unlock()
 		return term.v.cellW
@@ -281,10 +285,10 @@ func TestThickenRenderingWindows(t *testing.T) {
 
 	renderLuma := func(thicken bool) int64 {
 		theme := DarkTheme()
-		theme.Foreground = ui.Hex("#ebdbb2")
-		theme.Background = ui.Hex("#282828")
-		theme.Cursor = ui.Hex("#ebdbb2")
-		theme.CursorText = ui.Hex("#282828")
+		theme.Foreground = style.Hex("#ebdbb2")
+		theme.Background = style.Hex("#282828")
+		theme.Cursor = style.Hex("#ebdbb2")
+		theme.CursorText = style.Hex("#282828")
 		term, err := New(Options{
 			Conn:    newPipe(),
 			Theme:   theme,
@@ -296,7 +300,7 @@ func TestThickenRenderingWindows(t *testing.T) {
 		}
 		defer term.Close()
 		term.Feed([]byte("MMMMMMMMMM"))
-		tt := ui.NewTester(func(c *ui.Context) { View(c, term).Fill() }, 320, 100)
+		tt := newTester(func() { View(term).Style(style.Width(style.Fill), style.Height(style.Fill)) }, 320, 100)
 		tt.Frame()
 		term.mu.Lock()
 		v := term.v

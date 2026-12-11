@@ -3,16 +3,19 @@ package ui
 import (
 	"runtime"
 	"testing"
+
+	"github.com/egoist/mygo/style"
 )
 
 func TestGlyphsGrayscale(t *testing.T) {
 	render := func(grayscale bool) (*Tester, bool) {
-		tt := coreNewTester(func(c *context) {
-			coreBox(c).Fill().Background(RGB(255, 255, 255)).Draw(func(p *Painter, r Rect) {
+		tt := NewTester(func() {
+			Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.RGB(255, 255, 255))).Draw(func(p *Painter, r Rect) {
 				gs := Shape("Hello, World!", Font{Size: 16, Grayscale: grayscale})
-				p.Glyphs(gs, 10, 40, RGB(0, 0, 0))
+				p.Glyphs(gs, 10, 40, style.RGB(0, 0, 0))
 			})
 		}, 240, 80)
+		tt.Frame()
 		if len(tt.h.last.Glyphs) == 0 {
 			t.Fatalf("Grayscale=%v: expected scene glyphs, got none", grayscale)
 		}
@@ -42,8 +45,8 @@ func TestGlyphsGrayscale(t *testing.T) {
 
 func TestGlyphsMixedGrayscaleRun(t *testing.T) {
 	var splitX float32
-	tt := coreNewTester(func(c *context) {
-		coreBox(c).Fill().Background(RGB(255, 255, 255)).Draw(func(p *Painter, r Rect) {
+	tt := NewTester(func() {
+		Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.RGB(255, 255, 255))).Draw(func(p *Painter, r Rect) {
 			plain := Shape("AA", Font{Size: 16, Grayscale: false})
 			gray := Shape("BB", Font{Size: 16, Grayscale: true})
 			var x float32
@@ -58,9 +61,10 @@ func TestGlyphsMixedGrayscaleRun(t *testing.T) {
 				gray[i].X += offset
 			}
 			all := append(plain, gray...)
-			p.Glyphs(all, 10, 40, RGB(0, 0, 0))
+			p.Glyphs(all, 10, 40, style.RGB(0, 0, 0))
 		})
 	}, 240, 80)
+	tt.Frame()
 
 	glyphs := tt.h.last.Glyphs
 	if len(glyphs) < 2 {
@@ -84,15 +88,16 @@ func TestGlyphsThickenWindows(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("Windows ThinBoost")
 	}
-	bg := RGB(40, 40, 40)
-	fg := RGB(235, 219, 178)
+	bg := style.RGB(40, 40, 40)
+	fg := style.RGB(235, 219, 178)
 	render := func(thicken bool) (int64, bool, bool) {
-		tt := coreNewTester(func(c *context) {
-			coreBox(c).Fill().Background(bg).Draw(func(p *Painter, r Rect) {
+		tt := NewTester(func() {
+			Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(bg)).Draw(func(p *Painter, r Rect) {
 				gs := Shape("MMMMMMMMMM", Font{Size: 14, Thicken: thicken})
 				p.Glyphs(gs, 10, 40, fg)
 			})
 		}, 240, 80)
+		tt.Frame()
 		glyphs := tt.h.last.Glyphs
 		if len(glyphs) == 0 {
 			t.Fatalf("Thicken=%v: expected scene glyphs, got none", thicken)

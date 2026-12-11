@@ -60,6 +60,10 @@ var Updater = &UpdaterModule{}
 // prereleases is set while Check offers prereleases (SetPrereleases).
 var prereleases atomic.Bool
 
+// allowDowngrade is set while Check may offer a different version older than
+// the running one (SetAllowDowngrade), e.g. switching from beta back to stable.
+var allowDowngrade atomic.Bool
+
 // updateSource is the source of SetSource, nil for the feed of
 // mygo.config.ts.
 var updateSource atomic.Pointer[UpdateSource]
@@ -199,7 +203,7 @@ func (u *UpdaterModule) Check(ctx context.Context) (*Update, error) {
 	if s := updateSource.Load(); s != nil {
 		src = *s
 	}
-	return checkUpdate(ctx, src, packageUpdateKey, App.Version(), prereleases.Load())
+	return checkUpdateWithDowngrade(ctx, src, packageUpdateKey, App.Version(), prereleases.Load(), allowDowngrade.Load())
 }
 
 // SetPrereleases makes Check offer prereleases too, such as 1.3.0-beta.1,
@@ -216,6 +220,16 @@ func (u *UpdaterModule) SetPrereleases(on bool) { prereleases.Store(on) }
 
 // Prereleases reports whether Check offers prereleases (SetPrereleases).
 func (u *UpdaterModule) Prereleases() bool { return prereleases.Load() }
+
+// SetAllowDowngrade lets Check offer a release from the active feed even when
+// its version is lower than the running one (for example, switching from a
+// prerelease channel back to the latest stable release). Equal versions still
+// return nil. It is off at launch and safe to call from any goroutine.
+func (u *UpdaterModule) SetAllowDowngrade(on bool) { allowDowngrade.Store(on) }
+
+// AllowDowngrade reports whether Check may offer an older version from the
+// active feed (SetAllowDowngrade).
+func (u *UpdaterModule) AllowDowngrade() bool { return allowDowngrade.Load() }
 
 // feedSource is the update feed that mygo.config.ts configures, the URL of
 // a manifest or a feed that update.ResolveFeed resolves.
@@ -238,6 +252,10 @@ func (f feedSource) Open(ctx context.Context, url string) (io.ReadCloser, error)
 }
 
 func checkUpdate(ctx context.Context, src UpdateSource, key, current string, pre bool) (*Update, error) {
+	return checkUpdateWithDowngrade(ctx, src, key, current, pre, false)
+}
+
+func checkUpdateWithDowngrade(ctx context.Context, src UpdateSource, key, current string, pre, allowDown bool) (*Update, error) {
 	body, err := src.Manifest(ctx, pre)
 	if err != nil {
 		return nil, fmt.Errorf("mygo: checking for updates: %w", err)
@@ -250,7 +268,8 @@ func checkUpdate(ctx context.Context, src UpdateSource, key, current string, pre
 	if m.Version == "" || m.URL == "" || m.Signature == "" {
 		return nil, errors.New("mygo: checking for updates: incomplete manifest")
 	}
-	if update.Compare(m.Version, current) <= 0 {
+	cmp := update.Compare(m.Version, current)
+	if cmp == 0 || (cmp < 0 && !allowDown) {
 		return nil, nil
 	}
 	up := &Update{Version: m.Version, Notes: m.Notes, manifest: m, key: key, current: current, source: src}

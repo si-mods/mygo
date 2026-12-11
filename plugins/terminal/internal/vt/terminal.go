@@ -548,12 +548,6 @@ func (t *Terminal) SetSelection(s *Selection) {
 	t.set(optSelection, unsafe.Pointer(s))
 }
 
-// HasSelection reports whether the terminal currently has a selection.
-func (t *Terminal) HasSelection() bool {
-	var s Selection
-	return t.get(dataSelection, unsafe.Pointer(&s)) == nil
-}
-
 // ExtendSelection moves the selection's logical end to ref, keeping its
 // original anchor even for a reversed selection. Read a fresh snapshot:
 // grid references cannot be kept across output, scrolling or resizing.

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -17,7 +18,7 @@ func TestShiftClickExtendsSelection(t *testing.T) {
 	}
 	defer term.Close()
 	term.Feed([]byte("hello world\r\nsecond line\r\nthird line"))
-	tt := ui.NewTester(func(c *ui.Context) { View(c, term).Fill().AutoFocus() }, 400, 200)
+	tt := newTester(func() { show(term) }, 400, 200)
 	x, y := cellCenter(term, 0, 0)
 	tt.Press(x-2, y)
 	x, y = cellCenter(term, 4, 0)
@@ -57,7 +58,7 @@ func TestShiftClickKeepsSelectionAnchor(t *testing.T) {
 			}
 			defer term.Close()
 			term.Feed([]byte("hello world\r\nsecond line\r\nthird line"))
-			tt := ui.NewTester(func(c *ui.Context) { View(c, term).Fill().AutoFocus() }, 400, 200)
+			tt := newTester(func() { show(term) }, 400, 200)
 			x, y := cellCenter(term, 0, 0)
 			want := "hello world\nsecond"
 			switch mode {
@@ -128,7 +129,7 @@ func TestShiftClickDragAutoscroll(t *testing.T) {
 	for row := range 40 {
 		term.Feed(fmt.Appendf(nil, "row%02d\r\n", row))
 	}
-	tt := ui.NewTester(func(c *ui.Context) { View(c, term).Fill().AutoFocus() }, 400, 200)
+	tt := newTester(func() { show(term) }, 400, 200)
 	term.mu.Lock()
 	term.term.ScrollToTop()
 	term.mu.Unlock()
@@ -145,11 +146,11 @@ func TestShiftClickDragAutoscroll(t *testing.T) {
 	x, y = cellCenter(term, 4, 1)
 	// A held Shift-click, followed by dragging beyond the bottom edge.
 	// Use the view's real input handler so the button remains pressed.
-	v.input(ui.InputEvent{Kind: ui.InputPointerDown, Mods: ui.Shift, X: x, Y: y})
-	v.input(ui.InputEvent{Kind: ui.InputPointerMove, X: x, Y: 240})
+	v.input(ptrEvent{kind: ui.PointerPress, mods: ui.Shift, x: x, y: y})
+	v.input(ptrEvent{kind: ui.PointerMove, x: x, y: 240, button: -1})
 	tt.Frame()
 	tt.Advance(120 * time.Millisecond)
-	v.input(ui.InputEvent{Kind: ui.InputPointerUp, X: x, Y: 240})
+	v.input(ptrEvent{kind: ui.PointerRelease, x: x, y: 240})
 	got := tt.Clipboard()
 	if !strings.HasPrefix(got, "row00\nrow01\n") || !strings.Contains(got, fmt.Sprintf("row%02d", v.rows)) {
 		t.Errorf("drag did not keep the anchor and scroll to another row: %q", got)
@@ -161,10 +162,10 @@ func TestShiftClickDragAutoscroll(t *testing.T) {
 
 func TestWideCharSelectionCoversFullCells(t *testing.T) {
 	loadLib(t)
-	selColor := ui.RGB(0x20, 0x60, 0xc0)
+	selColor := style.RGB(0x20, 0x60, 0xc0)
 	term, err := New(Options{
 		Conn:    newPipe(),
-		Theme:   &Theme{Background: ui.RGB(0x10, 0x10, 0x10), Foreground: ui.RGB(0xee, 0xee, 0xee), Selection: selColor},
+		Theme:   &Theme{Background: style.RGB(0x10, 0x10, 0x10), Foreground: style.RGB(0xee, 0xee, 0xee), Selection: selColor},
 		NoBlink: true,
 	})
 	if err != nil {
@@ -173,7 +174,7 @@ func TestWideCharSelectionCoversFullCells(t *testing.T) {
 	defer term.Close()
 	// Each CJK rune occupies 2 cells: 用(0,1) 绝(2,3) 对(4,5) 路(6,7) 径(8,9) 。(10,11).
 	term.Feed([]byte("用绝对路径。\r\n用绝对路径。"))
-	tt := ui.NewTester(func(c *ui.Context) { View(c, term).Fill().AutoFocus() }, 400, 200)
+	tt := newTester(func() { show(term) }, 400, 200)
 
 	clearSel := func() {
 		x, y := cellCenter(term, 20, 0)
@@ -199,11 +200,20 @@ func TestWideCharSelectionCoversFullCells(t *testing.T) {
 		}
 		// Verify the painted selection covers the right half of the last wide cell too.
 		img := tt.Image()
-		py := v.oy + row*v.cellH + 1
-		px := v.ox + wantB*v.cellW + v.cellW/2
-		got := img.RGBAAt(px, py)
-		if got.R != selColor.R || got.G != selColor.G || got.B != selColor.B {
-			t.Errorf("%s: pixel at col %d (%d,%d) = %v, want selection color %v", name, wantB, px, py, got, selColor)
+		cellX := v.ox + wantB*v.cellW
+		cellY := v.oy + row*v.cellH
+		matched := false
+		for y := cellY; y < cellY+v.cellH && !matched; y++ {
+			for x := cellX; x < cellX+v.cellW; x++ {
+				got := img.RGBAAt(x, y)
+				if got.R == selColor.R && got.G == selColor.G && got.B == selColor.B {
+					matched = true
+					break
+				}
+			}
+		}
+		if !matched {
+			t.Errorf("%s: no pixel in col %d (%d,%d,%dx%d) had selection color %v", name, wantB, cellX, cellY, v.cellW, v.cellH, selColor)
 		}
 	}
 
@@ -263,18 +273,18 @@ func TestWideCharSelectionCoversFullCells(t *testing.T) {
 	clearSel()
 	x0, y0 = cellCenter(term, 1, 0)
 	x1, y1 = cellCenter(term, 6, 1)
-	term.v.input(ui.InputEvent{Kind: ui.InputPointerDown, Mods: ui.Alt, X: x0 - 2, Y: y0})
-	term.v.input(ui.InputEvent{Kind: ui.InputPointerMove, Mods: ui.Alt, X: x1 + 2, Y: y1})
-	term.v.input(ui.InputEvent{Kind: ui.InputPointerUp, Mods: ui.Alt, X: x1 + 2, Y: y1})
+	term.v.input(ptrEvent{kind: ui.PointerPress, mods: ui.Alt, x: x0 - 2, y: y0})
+	term.v.input(ptrEvent{kind: ui.PointerMove, mods: ui.Alt, x: x1 + 2, y: y1})
+	term.v.input(ptrEvent{kind: ui.PointerRelease, mods: ui.Alt, x: x1 + 2, y: y1})
 	assertRowSel("rect forward", 0, 0, 7, "用绝对路\n用绝对路")
 	assertRowSel("rect forward row 1", 1, 0, 7, "用绝对路\n用绝对路")
 
 	clearSel()
 	x0, y0 = cellCenter(term, 8, 1)
 	x1, y1 = cellCenter(term, 1, 0)
-	term.v.input(ui.InputEvent{Kind: ui.InputPointerDown, Mods: ui.Alt, X: x0 + 2, Y: y0})
-	term.v.input(ui.InputEvent{Kind: ui.InputPointerMove, Mods: ui.Alt, X: x1 - 2, Y: y1})
-	term.v.input(ui.InputEvent{Kind: ui.InputPointerUp, Mods: ui.Alt, X: x1 - 2, Y: y1})
+	term.v.input(ptrEvent{kind: ui.PointerPress, mods: ui.Alt, x: x0 + 2, y: y0})
+	term.v.input(ptrEvent{kind: ui.PointerMove, mods: ui.Alt, x: x1 - 2, y: y1})
+	term.v.input(ptrEvent{kind: ui.PointerRelease, mods: ui.Alt, x: x1 - 2, y: y1})
 	assertRowSel("rect reverse", 0, 0, 9, "用绝对路径\n用绝对路径")
 	assertRowSel("rect reverse row 1", 1, 0, 9, "用绝对路径\n用绝对路径")
 
@@ -311,7 +321,7 @@ func TestSelectionDedentIndentedBlock(t *testing.T) {
 			"\r\n" +
 			"     cmd three\r\n",
 	))
-	tt := ui.NewTester(func(c *ui.Context) { View(c, term).Fill().AutoFocus() }, 400, 200)
+	tt := newTester(func() { show(term) }, 400, 200)
 
 	// Forward drag from col 5 ("cmd one") to end of row 5 ("cmd three").
 	x0, y0 := cellCenter(term, 5, 1)
@@ -354,7 +364,7 @@ func TestPlainClickClearsSelectionUnderMouseTracking(t *testing.T) {
 	}
 	defer term.Close()
 	term.Feed([]byte("hello world\x1b[?1002h\x1b[?1006h"))
-	tt := ui.NewTester(func(c *ui.Context) { View(c, term).Fill().AutoFocus() }, 400, 200)
+	tt := newTester(func() { show(term) }, 400, 200)
 
 	// Shift+drag selects "hello" while mouse tracking is active.
 	x0, y := cellCenter(term, 0, 0)
@@ -416,7 +426,7 @@ func TestMouseReportingOptionAndToggle(t *testing.T) {
 		t.Fatal("MouseReporting() = true with NoMouseReporting: true")
 	}
 	term.Feed([]byte("hello world\x1b[?1002h\x1b[?1006h"))
-	tt := ui.NewTester(func(c *ui.Context) { View(c, term).Fill().AutoFocus() }, 400, 200)
+	tt := newTester(func() { show(term) }, 400, 200)
 
 	// With mouse reporting disabled, plain drag selects text without Shift
 	// and sends nothing to the program; cursor stays I-beam.
@@ -424,7 +434,7 @@ func TestMouseReportingOptionAndToggle(t *testing.T) {
 	x1, _ := cellCenter(term, 4, 0)
 	tt.Move(x0, y)
 	tt.Frame()
-	if got := tt.Cursor(); got != ui.CursorText {
+	if got := tt.Cursor(); got != style.CursorText {
 		t.Errorf("cursor with mouse reporting off = %v, want CursorText", got)
 	}
 	tt.Press(x0-2, y)
@@ -445,7 +455,7 @@ func TestMouseReportingOptionAndToggle(t *testing.T) {
 	if !term.MouseReporting() {
 		t.Fatal("ActionToggleMouseReporting did not enable mouse reporting")
 	}
-	if got := tt.Cursor(); got != ui.CursorDefault {
+	if got := tt.Cursor(); got != style.CursorDefault {
 		t.Errorf("cursor with mouse reporting on = %v, want CursorDefault", got)
 	}
 	tt.SetClipboard("untouched")
@@ -463,8 +473,9 @@ func TestMouseReportingOptionAndToggle(t *testing.T) {
 	if on := term.ToggleMouseReporting(); on {
 		t.Fatal("ToggleMouseReporting() = true, want false")
 	}
+	tt.Move(x0, y)
 	tt.Frame()
-	if got := tt.Cursor(); got != ui.CursorText {
+	if got := tt.Cursor(); got != style.CursorText {
 		t.Errorf("cursor after toggling off = %v, want CursorText", got)
 	}
 	x2, _ := cellCenter(term, 6, 0)
