@@ -48,12 +48,25 @@ type wrapFont struct {
 }
 
 // shapedWhole is a text shaped into one line: for each rune its glyph, its
-// advance, and the pen before it, with the pen at the end.
+// advance, and the pen before it, with the pen at the end. When a single-line
+// paragraph spans multiple fallback fonts (for example Latin + CJK), fonts
+// records the font per rune and sameMetrics reports whether every run shares
+// identical ascent and descent (required for exact per-line MeasureHeight).
 type shapedWhole struct {
-	font     *Font
-	ids      []uint32
-	advances []float32
-	pens     []float64
+	font        *Font
+	fonts       []*Font
+	runIDs      []uint16 // non-nil when single-line shaping had >1 non-space run (preserves engine run splits)
+	sameMetrics bool
+	ids         []uint32
+	advances    []float32
+	pens        []float64
+}
+
+func (w *shapedWhole) fontAt(i int) *Font {
+	if w.fonts != nil {
+		return w.fonts[i]
+	}
+	return w.font
 }
 
 // plainLatin reports whether text is ASCII or Latin-1 letters, without tabs and
@@ -65,6 +78,111 @@ func plainLatin(text []rune) bool {
 		}
 	}
 	return true
+}
+
+// isCJKIdeograph reports whether r is a CJK ideograph or Hangul syllable that
+// allows line breaks before and after it under UAX #14.
+func isCJKIdeograph(r rune) bool {
+	return r >= 0x4E00 && r <= 0x9FFF ||
+		r >= 0x3400 && r <= 0x4DBF ||
+		r >= 0xAC00 && r <= 0xD7A3
+}
+
+// isCJKNoStart reports CJK closing/trailing punctuation that must stay
+// attached to the preceding character (UAX #14 CL/CP/EX/NS).
+func isCJKNoStart(r rune) bool {
+	switch r {
+	case '，', '。', '、', '；', '：', '！', '？', '）', '》', '」', '』', '】', '〉', '〕', '〗', '〙', '〛', '．', '％':
+		return true
+	}
+	return false
+}
+
+// isCJKNoEnd reports CJK opening punctuation that must stay attached to the
+// following character (UAX #14 OP).
+func isCJKNoEnd(r rune) bool {
+	switch r {
+	case '（', '《', '「', '『', '【', '〈', '〔', '〖', '〘', '〚':
+		return true
+	}
+	return false
+}
+
+func isCJKChar(r rune) bool {
+	return isCJKIdeograph(r) || isCJKNoStart(r) || isCJKNoEnd(r)
+}
+
+// plainOrCJK reports whether text consists solely of plain Latin and safe CJK
+// characters eligible for prepared single-line arithmetic wrapping.
+func plainOrCJK(text []rune) bool {
+	for _, r := range text {
+		if r >= 0x20 && r <= 0x7E || r >= 0xC0 && r <= 0xFF || isCJKChar(r) {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// nextWrapSegment advances from i over one indivisible break unit (a Latin
+// word or a CJK ideograph with attached opening/closing punctuation), followed
+// by any trailing ASCII spaces. It always advances (next > i) when i < len(text),
+// and reports segEnd (before trailing spaces), next (after trailing spaces),
+// and whether break boundaries are safe to match the system text engine.
+func nextWrapSegment(text []rune, i int) (segEnd, next int, plain bool) {
+	n := len(text)
+	j := i
+	// Opening CJK punctuation attaches to whatever follows.
+	for j < n && isCJKNoEnd(text[j]) {
+		j++
+	}
+	if j == n {
+		return j, j, false
+	}
+	if isCJKIdeograph(text[j]) {
+		j++
+		for j < n && isCJKNoStart(text[j]) {
+			j++
+		}
+		segEnd = j
+		for j < n && text[j] == ' ' {
+			j++
+		}
+		return segEnd, j, true
+	}
+	if isCJKNoStart(text[j]) {
+		// Stray closing punctuation at segment start: advance past it and spaces,
+		// marking !plain so a break here delegates to the system engine.
+		j++
+		segEnd = j
+		for j < n && text[j] == ' ' {
+			j++
+		}
+		return segEnd, j, false
+	}
+	// Latin word up to space or CJK boundary (may be empty if text[j] == ' ').
+	wordStart := j
+	for j < n && text[j] != ' ' && !isCJKChar(text[j]) {
+		j++
+	}
+	wordPlain := j > wordStart && plainWord(text[wordStart:j])
+	if wordPlain {
+		// Keep CJK closing punctuation attached to the preceding Latin word
+		// (e.g. "resize，").
+		for j < n && isCJKNoStart(text[j]) {
+			j++
+		}
+	}
+	segEnd = j
+	for j < n && text[j] == ' ' {
+		j++
+	}
+	if j == i {
+		j++
+		segEnd = j
+		wordPlain = false
+	}
+	return segEnd, j, wordPlain
 }
 
 // plainWord reports whether a line can only break before or after a word:

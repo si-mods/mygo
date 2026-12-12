@@ -116,6 +116,12 @@ type Options struct {
 	// from where it thinks it is, would land elsewhere, as the server's
 	// screen would show to the next client attaching.
 	ResizeByConn bool
+	// ReflowPreview renders live resize previews by pure integer arithmetic
+	// when ResizeByConn keeps the underlying grid at a different column width
+	// than the view (e.g. during live panel or window resize): normal shell
+	// output soft-wraps, while alternate-screen, mouse-tracked, and box-drawn
+	// TUIs stretch status bars and pin box borders without breaking layout.
+	ReflowPreview bool
 	// NoExitMessage leaves out the dim line the terminal writes on its
 	// screen when the program ends, "[Process exited]" ("[Disconnected]"
 	// with Conn), for an app that says so itself or closes the view.
@@ -568,13 +574,19 @@ type Terminal struct {
 	painterGen int
 
 	// mu guards the emulator, which the reader changes and frames read.
-	mu      sync.Mutex
-	term    *vt.Terminal
-	size    gridSize
-	asked   gridSize // what the view last asked Conn for, with ResizeByConn
-	events  events
-	closed  bool
-	clipOut []string // what programs copied, for the view to write
+	mu             sync.Mutex
+	term           *vt.Terminal
+	size           gridSize
+	asked          gridSize // what the view last asked Conn for, with ResizeByConn
+	reflowPreview  bool
+	deferResize    bool
+	deferredSize   gridSize
+	hasDeferred    bool
+	lastConnSend   time.Time
+	altResizeTimer *time.Timer
+	events         events
+	closed         bool
+	clipOut        []string // what programs copied, for the view to write
 
 	// input follows ConPTY's win32-input-mode (DEC private mode 9001),
 	// which keys are sent in while it is on (encodeWin32Key).
@@ -675,7 +687,7 @@ func New(opts Options) (*Terminal, error) {
 		return nil, err
 	}
 	opts.Font.Features = append([]string(nil), opts.Font.Features...)
-	t := &Terminal{opts: opts, done: make(chan struct{})}
+	t := &Terminal{opts: opts, reflowPreview: opts.ReflowPreview, done: make(chan struct{})}
 	t.binds = keybinds(&opts)
 	t.size = gridSize{80, 24, 8, 16}
 	var err error
@@ -1229,8 +1241,9 @@ func (t *Terminal) Text() string {
 // sets the size of the terminal it shows.
 func (t *Terminal) Resize(cols, rows int) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	t.resize(gridSize{max(cols, 1), max(rows, 1), t.size.cellW, t.size.cellH})
+	t.mu.Unlock()
+	t.redraw()
 }
 
 // ResizePixels is Resize with the size of a cell in pixels, for a terminal
@@ -1240,11 +1253,12 @@ func (t *Terminal) Resize(cols, rows int) {
 // cell size keeps the one before.
 func (t *Terminal) ResizePixels(cols, rows, cellWidth, cellHeight int) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	if cellWidth <= 0 || cellHeight <= 0 {
 		cellWidth, cellHeight = t.size.cellW, t.size.cellH
 	}
 	t.resize(gridSize{max(cols, 1), max(rows, 1), cellWidth, cellHeight})
+	t.mu.Unlock()
+	t.redraw()
 }
 
 // Snapshot returns what the terminal shows as escape sequences: its
@@ -1326,6 +1340,7 @@ func (t *Terminal) Close() error {
 	if t.timer != nil {
 		t.timer.Stop()
 	}
+	t.stopAltResizeTimerLocked()
 	t.rmu.Lock()
 	if t.holdTimer != nil {
 		t.holdTimer.Stop()
@@ -1492,6 +1507,86 @@ func (t *Terminal) resize(s gridSize) {
 	}
 }
 
+// SetReflowPreview enables or disables render-only arithmetic soft-reflow
+// preview when ResizeByConn keeps the underlying grid at a different column
+// width than the view.
+func (t *Terminal) SetReflowPreview(on bool) {
+	t.mu.Lock()
+	changed := t.reflowPreview != on
+	t.reflowPreview = on
+	t.mu.Unlock()
+	if changed {
+		t.redraw()
+	}
+}
+
+// altResizeThrottle is the fixed-window minimum interval between live
+// Conn.Resize updates for alternate-screen TUIs while deferResize is active.
+var altResizeThrottle = 33 * time.Millisecond
+
+// SetDeferResize defers forwarding view size changes to Conn.Resize while on
+// is true (for example, during an active divider or sidebar drag). Alternate-
+// screen full-screen TUIs still receive throttled live updates so they can
+// redraw smoothly during continuous drags. When on turns false, the latest
+// deferred size is flushed once if it differs from the last size sent to Conn.
+func (t *Terminal) SetDeferResize(on bool) {
+	t.mu.Lock()
+	if t.deferResize == on {
+		t.mu.Unlock()
+		return
+	}
+	t.deferResize = on
+	if !on {
+		t.stopAltResizeTimerLocked()
+		if t.hasDeferred {
+			t.hasDeferred = false
+			if t.term != nil && t.opts.ResizeByConn && sizedConn(t.src) && t.deferredSize != (gridSize{}) {
+				t.sendConnResizeLocked(t.deferredSize)
+			}
+		}
+	}
+	t.mu.Unlock()
+	t.redraw()
+}
+
+// sendConnResizeLocked updates cell metrics and sends s to Conn if it differs
+// from the last size sent; t.mu is held.
+func (t *Terminal) sendConnResizeLocked(s gridSize) {
+	if s.cellW != t.size.cellW || s.cellH != t.size.cellH {
+		t.size.cellW, t.size.cellH = s.cellW, s.cellH
+		t.term.Resize(t.size.cols, t.size.rows, s.cellW, s.cellH)
+	}
+	if s != t.asked {
+		t.asked = s
+		t.lastConnSend = time.Now()
+		t.resizeConn(t.src, s)
+	}
+}
+
+func (t *Terminal) stopAltResizeTimerLocked() {
+	if t.altResizeTimer != nil {
+		t.altResizeTimer.Stop()
+		t.altResizeTimer = nil
+	}
+}
+
+func (t *Terminal) flushAltDeferredResize() {
+	t.mu.Lock()
+	t.altResizeTimer = nil
+	if t.closed || t.term == nil || !t.deferResize || !t.hasDeferred || !t.opts.ResizeByConn || !sizedConn(t.src) {
+		t.mu.Unlock()
+		return
+	}
+	if !t.term.AltScreen() {
+		t.mu.Unlock()
+		return
+	}
+	s := t.deferredSize
+	t.hasDeferred = false
+	t.sendConnResizeLocked(s)
+	t.mu.Unlock()
+}
+
 // viewResize gives the screen the size the view fits, s, or with
 // Options.ResizeByConn asks Conn for it, the screen keeping its size and
 // taking the cells' new metrics only; t.mu is held.
@@ -1507,12 +1602,38 @@ func (t *Terminal) viewResize(s gridSize) {
 		t.size.cellW, t.size.cellH = s.cellW, s.cellH
 		t.term.Resize(t.size.cols, t.size.rows, s.cellW, s.cellH)
 	}
+	if t.deferResize {
+		if t.term.AltScreen() {
+			if s == t.asked {
+				t.deferredSize = s
+				t.hasDeferred = false
+				t.stopAltResizeTimerLocked()
+				return
+			}
+			interval := altResizeThrottle
+			elapsed := time.Since(t.lastConnSend)
+			if interval <= 0 || t.lastConnSend.IsZero() || elapsed >= interval {
+				t.stopAltResizeTimerLocked()
+				t.hasDeferred = false
+				t.sendConnResizeLocked(s)
+				return
+			}
+			t.deferredSize = s
+			t.hasDeferred = true
+			if t.altResizeTimer == nil {
+				t.altResizeTimer = time.AfterFunc(interval-elapsed, t.flushAltDeferredResize)
+			}
+			return
+		}
+		t.deferredSize = s
+		t.hasDeferred = true
+		return
+	}
 	// New metrics are asked for too: the other end needs the cells' size
 	// in pixels.
-	if s != t.asked {
-		t.asked = s
-		t.resizeConn(t.src, s)
-	}
+	t.stopAltResizeTimerLocked()
+	t.hasDeferred = false
+	t.sendConnResizeLocked(s)
 }
 
 // renderHold starts or ends a program's synchronized update, during which
