@@ -77,7 +77,7 @@ func TestAccessGrid(t *testing.T) {
 	}
 }
 
-// The platforms read the choice among rows, items, tabs and cells as
+// The platforms read the choice among rows, items, tabs, radios and cells as
 // AccessChecked where they are AccessSelectable: what the window gives
 // them says AccessSelected so.
 func TestAccessSelectedToPlatforms(t *testing.T) {
@@ -85,12 +85,14 @@ func TestAccessSelectedToPlatforms(t *testing.T) {
 		{Role: platform.RoleRow, States: platform.AccessSelectable | platform.AccessSelected},
 		{Role: platform.RoleCell, States: platform.AccessSelectable},
 		{Role: platform.RoleTab, States: platform.AccessSelected},
+		{Role: platform.RoleRadio, States: platform.AccessSelected},
 		{Role: platform.RoleButton, States: platform.AccessSelected},
 	}}
 	platformChoice(tree)
 	want := []platform.AccessStates{
 		platform.AccessSelectable | platform.AccessChecked,
 		platform.AccessSelectable,
+		platform.AccessChecked,
 		platform.AccessChecked,
 		platform.AccessSelected,
 	}

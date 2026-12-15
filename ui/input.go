@@ -511,7 +511,13 @@ func (e *engine) event(ev platform.SurfaceEvent) bool {
 		}
 	case platform.AccessibilityOn:
 		e.access, e.live = true, nil
-		e.retellAccess()
+		if e.prev.Width > 0 && !e.accessTelling && !e.inFrame && !e.closing && !e.closed {
+			e.accessTold = nil
+			e.accessUrgent = true
+			e.tellAccess()
+		} else {
+			e.retellAccess()
+		}
 	case platform.AccessAction:
 		e.accessAction(ev)
 	case platform.SurfaceCommand, platform.SurfaceCommandEnabled:

@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/internal/l10n"
+	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/plugins/terminal/internal/vt"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
@@ -54,10 +55,11 @@ func View(t *Terminal) ui.Element {
 	draw := t.draw.Load()
 	// A terminal's grid is left to right in a right-to-left interface too:
 	// the view places its cells itself.
-	root := ui.Box().BaseStyle(style.Overflow(style.Clip)).Label("Terminal")
+	root := ui.Box().BaseStyle(style.Overflow(style.Clip)).Role(ui.RoleTextField).Multiline(true).Label("Terminal")
 	v.root = root
 	root.Draw(v.paintRoot)
 	root.TextClient(v)
+	root.Access(v.access)
 	root.OnKey(v.keyDown)
 	root.OnFocus(v.focus)
 	root.OnPointer(func(ev ui.PointerEvent) {
@@ -2550,4 +2552,129 @@ func shiftedText(k ui.Key, unshifted rune) string {
 		return string(unshifted - 'a' + 'A')
 	}
 	return string(unshifted)
+}
+
+type accessRow struct {
+	startRune int
+	cols      []int
+}
+
+// access populates assistive technology's text view of the visible terminal
+// viewport (text, cursor/selection range in runes, and per-row line boxes).
+func (v *view) access(an *platform.AccessNode) {
+	if v == nil || v.t == nil {
+		return
+	}
+	t := v.t
+	t.mu.Lock()
+	if t.term == nil {
+		t.mu.Unlock()
+		return
+	}
+	cols, rows := t.term.Size()
+	firstRow, lastRow := 0, rows
+	if v.rows > 0 && rows > v.rows {
+		firstRow = max(0, min(v.top, rows-1))
+		lastRow = min(rows, firstRow+v.rows)
+	}
+	visible := make([]accessRow, max(0, lastRow-firstRow))
+	var b strings.Builder
+	runePos := 0
+	for y := firstRow; y < lastRow; y++ {
+		if y > firstRow {
+			b.WriteByte('\n')
+			runePos++
+		}
+		runes, rcols := t.term.RowText(y)
+		if len(rcols) > len(runes) {
+			rcols = rcols[:len(runes)]
+		}
+		end := len(runes)
+		for end > 0 && runes[end-1] == ' ' {
+			end--
+		}
+		runes = runes[:end]
+		rcols = rcols[:end]
+		visible[y-firstRow] = accessRow{startRune: runePos, cols: rcols}
+		for _, r := range runes {
+			b.WriteRune(r)
+			runePos++
+		}
+	}
+	sx, sy, ex, ey, rect, hasSel := t.term.ViewportSelection()
+	cx, cy := t.term.Cursor()
+	curY := cy
+	if !t.term.AltScreen() {
+		curY = t.term.ScrollbackRows() + cy - int(t.term.Scrollbar().Offset)
+	}
+	t.mu.Unlock()
+
+	an.Value = b.String()
+	switch {
+	case hasSel && len(visible) > 0 && !(ey < firstRow || sy >= lastRow):
+		if sy < firstRow {
+			sy = firstRow
+			if !rect {
+				sx = 0
+			}
+		}
+		if ey >= lastRow {
+			ey = lastRow - 1
+			if !rect {
+				ex = cols
+			}
+		}
+		if rect && sx > ex {
+			sx, ex = ex, sx
+		}
+		sr := visible[sy-firstRow]
+		er := visible[ey-firstRow]
+		an.SelStart = sr.startRune + runeOffsetAtCol(sr.cols, sx)
+		an.SelEnd = er.startRune + runeOffsetAfterCol(er.cols, ex)
+		if an.SelEnd < an.SelStart {
+			an.SelEnd = an.SelStart
+		}
+	case len(visible) > 0 && firstRow <= curY && curY < lastRow:
+		cr := visible[curY-firstRow]
+		pos := cr.startRune + runeOffsetAtCol(cr.cols, cx)
+		an.SelStart, an.SelEnd = pos, pos
+	default:
+		an.SelStart, an.SelEnd = 0, 0
+	}
+
+	if len(visible) > 0 && v.scale > 0 && v.cellH > 0 && an.Bounds.W > 0 && an.Bounds.H > 0 {
+		s := v.scale
+		ch := float32(v.cellH) / s
+		gridY := (float32(math.Round(an.Bounds.Y*float64(s))) + float32(v.oy)) / s
+		an.LineBoxes = make([]platform.AccessLineBox, len(visible))
+		for i := range an.LineBoxes {
+			an.LineBoxes[i] = platform.AccessLineBox{
+				Line: i,
+				Bounds: platform.RectF{
+					X: an.Bounds.X,
+					Y: float64(gridY + float32(i)*ch),
+					W: an.Bounds.W,
+					H: float64(ch),
+				},
+			}
+		}
+	}
+}
+
+func runeOffsetAtCol(cols []int, col int) int {
+	for i, c := range cols {
+		if c >= col {
+			return i
+		}
+	}
+	return len(cols)
+}
+
+func runeOffsetAfterCol(cols []int, col int) int {
+	for i, c := range cols {
+		if c > col {
+			return i
+		}
+	}
+	return len(cols)
 }

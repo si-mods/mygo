@@ -566,6 +566,34 @@ func (t *Terminal) SelectAll() (Selection, bool) {
 	return s, ok(call(fnSelectAll, t.h, uintptr(unsafe.Pointer(&s))))
 }
 
+// ViewportSelection returns the active selection in viewport coordinates
+// (0-based columns and rows relative to the top of the current viewport),
+// normalized so the start precedes or equals the end. ok is false when there
+// is no active selection.
+func (t *Terminal) ViewportSelection() (sx, sy, ex, ey int, rect, ok bool) {
+	var s Selection
+	if t.get(dataSelection, unsafe.Pointer(&s)) != nil {
+		return 0, 0, 0, 0, false, false
+	}
+	sx, sy, ok1 := t.pointOf(&s.start, pointScreen)
+	ex, ey, ok2 := t.pointOf(&s.end, pointScreen)
+	if !ok1 || !ok2 {
+		return 0, 0, 0, 0, false, false
+	}
+	if !t.AltScreen() {
+		off := int(t.Scrollbar().Offset)
+		sy -= off
+		ey -= off
+	}
+	if sy > ey || (sy == ey && sx > ex) {
+		sx, sy, ex, ey = ex, ey, sx, sy
+	}
+	if s.rectangle && sx > ex {
+		sx, ex = ex, sx
+	}
+	return sx, sy, ex, ey, s.rectangle, true
+}
+
 // SelectionText returns the text of the selection, with soft-wrapped lines
 // joined and trailing spaces trimmed, as Ghostty copies it. When a multi-line
 // linear selection starts past column 0, common leading spaces on subsequent
