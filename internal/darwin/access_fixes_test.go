@@ -3,9 +3,11 @@
 package darwin
 
 import (
+	"runtime"
 	"slices"
 	"testing"
 
+	"github.com/ebitengine/purego/objc"
 	"github.com/egoist/mygo/internal/platform"
 )
 
@@ -139,5 +141,265 @@ func TestDarwinPreferencesIncludesAccessibilityDisplayOptions(t *testing.T) {
 		b := &Backend{app: send(class("NSApplication"), "sharedApplication")}
 		// Should read DifferentiateWithoutColor and ShowButtonShapes without throwing.
 		_ = (theme{b: b}).Preferences()
+	})
+}
+
+type coldStartAXHandler struct {
+	platform.WindowHandler
+	s    *surface
+	tree *platform.AccessTree
+}
+
+func (h *coldStartAXHandler) SurfaceEvent(ev platform.SurfaceEvent) bool {
+	if ev.Kind == platform.AccessibilityOn {
+		h.s.UpdateAccessibility(h.tree)
+	}
+	return false
+}
+
+// TestColdStartFirstAXQueryReturnsPopulatedElements verifies P0-1 on the real
+// MyGoSurfaceView ObjC methods: the very first accessibilityChildren,
+// accessibilityFocusedUIElement, and accessibilityHitTest: queries trigger
+// AccessibilityOn and read back the synchronously updated elements/focus.
+func TestColdStartFirstAXQueryReturnsPopulatedElements(t *testing.T) {
+	load()
+	accessClassTestOnce.Do(registerAccessClass)
+	if objc.GetClass("MyGoSurfaceView") == 0 {
+		registerSurfaceClass()
+	}
+
+	makeColdSurface := func(t *testing.T) *surface {
+		t.Helper()
+		runtime.LockOSThread()
+		t.Cleanup(runtime.UnlockOSThread)
+		prev := theBackend
+		b := &Backend{
+			byAccess:  map[id]*accessElement{},
+			bySurface: map[id]*surface{},
+		}
+		theBackend = b
+		h := &coldStartAXHandler{
+			tree: &platform.AccessTree{
+				Focus: 2,
+				Nodes: []platform.AccessNode{
+					{ID: 1, Parent: -1, Role: platform.RoleGroup, Label: "Root", Bounds: platform.RectF{X: 0, Y: 0, W: 400, H: 300}},
+					{ID: 2, Parent: 0, Role: platform.RoleButton, Label: "First", Bounds: platform.RectF{X: 10, Y: 10, W: 100, H: 40}, Actions: platform.ActionFocus | platform.ActionPress},
+				},
+			},
+		}
+		var s *surface
+		withPool(func() {
+			view := msgInitRect(send(class("MyGoSurfaceView"), "alloc"), sel("initWithFrame:"), NSRect{Size: NSSize{Width: 400, Height: 300}})
+			win := msgInitWindow(send(class("NSWindow"), "alloc"), sel("initWithContentRect:styleMask:backing:defer:"), NSRect{Size: NSSize{Width: 400, Height: 300}}, 0, nsBackingStoreBuffered, false)
+			send(win, "setReleasedWhenClosed:", 0)
+			send(win, "setContentView:", uintptr(view))
+			s = &surface{view: view, w: &window{b: b, h: h, win: win}}
+			h.s = s
+			b.bySurface[view] = s
+		})
+		t.Cleanup(func() {
+			withPool(func() {
+				s.w.closed = true
+				s.destroyAccess()
+				delete(b.bySurface, s.view)
+				send(s.w.win, "close")
+				release(s.w.win)
+				release(s.view)
+			})
+			theBackend = prev
+		})
+		return s
+	}
+
+	t.Run("accessibilityChildren", func(t *testing.T) {
+		s := makeColdSurface(t)
+		withPool(func() {
+			kids := arrayItems(send(s.view, "accessibilityChildren"))
+			if len(kids) != 1 || s.elements[1] == nil || kids[0] != s.elements[1].obj {
+				t.Fatalf("first accessibilityChildren = %v (elements=%d), want [%v]", kids, len(s.elements), s.elements[1])
+			}
+		})
+	})
+
+	t.Run("accessibilityFocusedUIElement", func(t *testing.T) {
+		s := makeColdSurface(t)
+		withPool(func() {
+			got := send(s.view, "accessibilityFocusedUIElement")
+			if s.elements[2] == nil || got != s.elements[2].obj {
+				t.Fatalf("first accessibilityFocusedUIElement = %v, want %v", got, s.elements[2])
+			}
+		})
+	})
+
+	t.Run("accessibilityHitTest", func(t *testing.T) {
+		s := makeColdSurface(t)
+		withPool(func() {
+			// Screen point corresponding to view point (30, 30) on the window.
+			inWin := msgConvertRectView(s.view, sel("convertRect:toView:"), NSRect{Origin: NSPoint{X: 30, Y: 30}, Size: NSSize{Width: 1, Height: 1}}, 0)
+			onScreen := msgRectToRect(s.w.win, sel("convertRectToScreen:"), inWin)
+			got := objc.Send[id](s.view, sel("accessibilityHitTest:"), onScreen.Origin)
+			if s.elements[2] == nil || got != s.elements[2].obj {
+				t.Fatalf("first accessibilityHitTest = %v, want button %v (elements=%d)", got, s.elements[2], len(s.elements))
+			}
+		})
+	})
+}
+
+// TestAccessAttributeSettabilityAndSelectors verifies P0-6 on real AppKit
+// MyGoAccessibilityElement instances: AXValue/AXFocused/AXDisclosing
+// settability and gating of text-only and placeholder selectors.
+func TestAccessAttributeSettabilityAndSelectors(t *testing.T) {
+	s := accessFixture(t)
+	s.UpdateAccessibility(&platform.AccessTree{
+		Nodes: []platform.AccessNode{
+			{ID: 1, Parent: -1, Role: platform.RoleGroup, Label: "Panel"},
+			{ID: 2, Parent: 0, Role: platform.RoleText, Label: "Hello"},
+			{ID: 3, Parent: 0, Role: platform.RoleButton, Label: "ClickOnly", Actions: platform.ActionPress},
+			{ID: 4, Parent: 0, Role: platform.RoleButton, Label: "FocusableBtn", States: platform.AccessFocusable, Actions: platform.ActionPress | platform.ActionFocus},
+			{ID: 5, Parent: 0, Role: platform.RoleButton, Label: "DisabledBtn", States: platform.AccessDisabled | platform.AccessFocusable, Actions: platform.ActionFocus},
+			{ID: 6, Parent: 0, Role: platform.RoleTextField, Label: "Edit", Value: "abc", Placeholder: "Enter", States: platform.AccessFocusable, Actions: platform.ActionFocus | platform.ActionSetValue},
+			{ID: 7, Parent: 0, Role: platform.RoleTextField, Label: "ReadOnlyEdit", Value: "ro", States: platform.AccessFocusable | platform.AccessReadOnly, Actions: platform.ActionFocus},
+			{ID: 8, Parent: 0, Role: platform.RoleTextField, Label: "Terminal", Value: "prompt", States: platform.AccessFocusable | platform.AccessMultiline, Actions: platform.ActionFocus | platform.ActionPress},
+			{ID: 9, Parent: 0, Role: platform.RoleSlider, Label: "Vol", Min: 0, Max: 10, Now: 5, States: platform.AccessFocusable, Actions: platform.ActionFocus | platform.ActionIncrement | platform.ActionDecrement},
+			{ID: 10, Parent: 0, Role: platform.RoleCheckBox, Label: "Opt", States: platform.AccessFocusable, Actions: platform.ActionFocus | platform.ActionPress},
+			{ID: 11, Parent: 0, Role: platform.RoleTreeItem, Label: "Leaf", States: platform.AccessFocusable, Actions: platform.ActionFocus},
+			{ID: 12, Parent: 0, Role: platform.RoleTreeItem, Label: "Branch", States: platform.AccessFocusable | platform.AccessExpandable, Actions: platform.ActionFocus | platform.ActionExpand},
+		},
+	})
+
+	withPool(func() {
+		settable := func(nid uint64, attr string) bool {
+			return sendBool(s.elements[nid].obj, "accessibilityIsAttributeSettable:", uintptr(nsString(attr)))
+		}
+
+		// AXValue settability: ONLY editable textual controls (ID 6), never
+		// groups, static text, buttons, sliders, checkboxes, read-only fields, or terminals.
+		for _, nid := range []uint64{1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12} {
+			if settable(nid, "AXValue") {
+				t.Errorf("node %d (%v) unexpectedly reports AXValue settable", nid, s.elements[nid].node.Role)
+			}
+		}
+		if !settable(6, "AXValue") || !settable(6, "AXSelectedText") {
+			t.Errorf("editable text field (node 6) should report AXValue and AXSelectedText settable")
+		}
+		if settable(7, "AXSelectedText") || settable(8, "AXSelectedText") {
+			t.Errorf("non-ActionSetValue text fields should not report AXSelectedText settable")
+		}
+
+		// AXFocused settability: strictly matches ActionFocus.
+		for _, tc := range []struct {
+			id   uint64
+			want bool
+		}{
+			{1, false}, {2, false}, {3, false},
+			{4, true}, {5, true}, {6, true}, {7, true}, {8, true}, {9, true}, {10, true},
+		} {
+			if got := settable(tc.id, "AXFocused"); got != tc.want {
+				t.Errorf("node %d AXFocused settable = %v, want %v", tc.id, got, tc.want)
+			}
+		}
+
+		// AXDisclosing settability: RoleTreeItem with ActionExpand only.
+		if settable(11, "AXDisclosing") {
+			t.Error("leaf RoleTreeItem unexpectedly reports AXDisclosing settable")
+		}
+		if !settable(12, "AXDisclosing") {
+			t.Error("expandable RoleTreeItem should report AXDisclosing settable")
+		}
+		if settable(4, "AXDisclosing") {
+			t.Error("RoleButton unexpectedly reports AXDisclosing settable")
+		}
+
+		// Text-only selectors must be allowed only on textual elements, and
+		// accessibilityPlaceholderValue only when Placeholder != "".
+		textSelectors := []string{
+			"accessibilityInsertionPointLineNumber",
+			"accessibilityVisibleCharacterRange",
+			"accessibilityNumberOfCharacters",
+			"accessibilitySelectedText",
+			"accessibilitySelectedTextRange",
+			"accessibilityStringForRange:",
+			"accessibilityAttributedStringForRange:",
+			"accessibilityLineForIndex:",
+			"accessibilityRangeForLine:",
+			"accessibilityFrameForRange:",
+			"setAccessibilitySelectedTextRange:",
+		}
+		attrNames := func(nid uint64) []string {
+			var out []string
+			for _, item := range arrayItems(send(s.elements[nid].obj, "accessibilityAttributeNames")) {
+				out = append(out, goString(item))
+			}
+			return out
+		}
+		for _, nid := range []uint64{1, 2, 3, 4, 5, 9, 10, 11, 12} {
+			obj := s.elements[nid].obj
+			names := attrNames(nid)
+			for _, bad := range []string{"AXInsertionPointLineNumber", "AXVisibleCharacterRange", "AXPlaceholderValue", "AXNumberOfCharacters", "AXSelectedTextRange"} {
+				if slices.Contains(names, bad) {
+					t.Errorf("node %d (%v) leaked %s in accessibilityAttributeNames %v", nid, s.elements[nid].node.Role, bad, names)
+				}
+			}
+			for _, sname := range textSelectors {
+				if sendBool(obj, "isAccessibilitySelectorAllowed:", uintptr(sel(sname))) {
+					t.Errorf("node %d (%v) unexpectedly allows %s", nid, s.elements[nid].node.Role, sname)
+				}
+			}
+			if sendBool(obj, "isAccessibilitySelectorAllowed:", uintptr(sel("accessibilityPlaceholderValue"))) {
+				t.Errorf("node %d (%v) unexpectedly allows accessibilityPlaceholderValue", nid, s.elements[nid].node.Role)
+			}
+			if sendBool(obj, "isAccessibilitySelectorAllowed:", uintptr(sel("setAccessibilityValue:"))) {
+				t.Errorf("node %d (%v) unexpectedly allows setAccessibilityValue:", nid, s.elements[nid].node.Role)
+			}
+		}
+
+		// Editable text field (6) and terminal text area (8) allow text-only selectors;
+		// only node 6 (Placeholder="Enter") allows accessibilityPlaceholderValue;
+		// only node 6 (ActionSetValue) allows setAccessibilityValue:/setAccessibilitySelectedText:.
+		for _, sname := range textSelectors {
+			for _, nid := range []uint64{6, 7, 8} {
+				if !sendBool(s.elements[nid].obj, "isAccessibilitySelectorAllowed:", uintptr(sel(sname))) {
+					t.Errorf("textual node %d missing allowed selector %s", nid, sname)
+				}
+			}
+		}
+		if !sendBool(s.elements[6].obj, "isAccessibilitySelectorAllowed:", uintptr(sel("accessibilityPlaceholderValue"))) {
+			t.Error("text field with placeholder should allow accessibilityPlaceholderValue")
+		}
+		for _, nid := range []uint64{7, 8} {
+			if sendBool(s.elements[nid].obj, "isAccessibilitySelectorAllowed:", uintptr(sel("accessibilityPlaceholderValue"))) {
+				t.Errorf("textual node %d without placeholder should not allow accessibilityPlaceholderValue", nid)
+			}
+		}
+		if !sendBool(s.elements[6].obj, "isAccessibilitySelectorAllowed:", uintptr(sel("setAccessibilityValue:"))) ||
+			!sendBool(s.elements[6].obj, "isAccessibilitySelectorAllowed:", uintptr(sel("setAccessibilitySelectedText:"))) {
+			t.Error("editable text field (6) should allow setAccessibilityValue: and setAccessibilitySelectedText:")
+		}
+		for _, nid := range []uint64{7, 8} {
+			if sendBool(s.elements[nid].obj, "isAccessibilitySelectorAllowed:", uintptr(sel("setAccessibilityValue:"))) ||
+				sendBool(s.elements[nid].obj, "isAccessibilitySelectorAllowed:", uintptr(sel("setAccessibilitySelectedText:"))) {
+				t.Errorf("non-ActionSetValue node %d should not allow setAccessibilityValue:/setAccessibilitySelectedText:", nid)
+			}
+		}
+	})
+}
+
+// TestRadioCheckedSetsAXValueOne verifies P0-7 on darwin: RoleRadio with
+// AccessChecked sets AXRole=AXRadioButton and AXValue=1 (0 when unchecked).
+func TestRadioCheckedSetsAXValueOne(t *testing.T) {
+	s := accessFixture(t)
+	s.UpdateAccessibility(&platform.AccessTree{
+		Nodes: []platform.AccessNode{
+			{ID: 1, Parent: -1, Role: platform.RoleRadio, Label: "Chosen", States: platform.AccessFocusable | platform.AccessChecked},
+			{ID: 2, Parent: -1, Role: platform.RoleRadio, Label: "Other", States: platform.AccessFocusable},
+		},
+	})
+	withPool(func() {
+		role := goString(send(s.elements[1].obj, "accessibilityRole"))
+		val1 := goString(send(send(s.elements[1].obj, "accessibilityValue"), "description"))
+		val2 := goString(send(send(s.elements[2].obj, "accessibilityValue"), "description"))
+		if role != "AXRadioButton" || val1 != "1" || val2 != "0" {
+			t.Fatalf("radio role=%q val1=%q val2=%q, want AXRadioButton / 1 / 0", role, val1, val2)
+		}
 	})
 }

@@ -237,11 +237,11 @@ func (e *engine) accessTreeIn(t *platform.AccessTree, tell bool) {
 				an.Description = x.desc
 				an.PosInSet, an.SetSize, an.Level = x.posInSet, x.setSize, x.level
 				an.States |= x.states
-				if (x.role == platform.RoleTab || x.role == platform.RoleTreeItem) && !e.focusesAsRow(id) {
-					// A tab or an item of a tree told it is selected
-					// (AccessSelected) is, but is not chosen among others,
-					// as a row, a cell or an option is: but for the rows
-					// of a tree choosing them.
+				if (x.role == platform.RoleTab || x.role == platform.RoleRadio || x.role == platform.RoleTreeItem) && !e.focusesAsRow(id) {
+					// A tab, a radio or an item of a tree told it is
+					// selected (AccessSelected) is, but is not chosen
+					// among others, as a row, a cell or an option is:
+					// but for the rows of a tree choosing them.
 					an.States &^= platform.AccessSelectable
 				}
 				for _, c := range x.controls {
@@ -655,8 +655,8 @@ func cellRole(r platform.AccessRole) bool {
 	return r == platform.RoleCell || r == platform.RoleColumnHeader || r == platform.RoleRowHeader
 }
 
-// platformChoice says the choice among rows, items, tabs and cells as the
-// platforms read it: AccessChecked where AccessSelected says it.
+// platformChoice says the choice among rows, items, tabs, radios and cells as
+// the platforms read it: AccessChecked where AccessSelected says it.
 func platformChoice(t *platform.AccessTree) {
 	for i := range t.Nodes {
 		n := &t.Nodes[i]
@@ -664,7 +664,7 @@ func platformChoice(t *platform.AccessTree) {
 			continue
 		}
 		switch n.Role {
-		case platform.RoleTab, platform.RoleTreeItem, platform.RoleRow, platform.RoleListItem,
+		case platform.RoleTab, platform.RoleRadio, platform.RoleTreeItem, platform.RoleRow, platform.RoleListItem,
 			platform.RoleCell, platform.RoleColumnHeader, platform.RoleRowHeader:
 			n.States = n.States&^platform.AccessSelected | platform.AccessChecked
 		}

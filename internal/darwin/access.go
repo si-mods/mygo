@@ -531,9 +531,9 @@ func (el *accessElement) apply(n platform.AccessNode, fresh bool) (valueChanged 
 	if chooses(n) && (fresh || !chooses(o) || n.States&platform.AccessChecked != o.States&platform.AccessChecked) {
 		send(obj, "setAccessibilitySelected:", boolArg(n.States&platform.AccessChecked != 0))
 	}
-	if fresh || n.Placeholder != o.Placeholder {
+	if n.Placeholder != o.Placeholder && (textual(n.Role) || o.Placeholder != "") {
 		var p id
-		if n.Placeholder != "" {
+		if textual(n.Role) && n.Placeholder != "" {
 			p = nsString(n.Placeholder)
 		}
 		send(obj, "setAccessibilityPlaceholderValue:", uintptr(p))
@@ -1003,14 +1003,31 @@ var legacyActions = []struct {
 
 func registerAccessClass() {
 	b := func() *Backend { return theBackend }
-	allowed := map[string]platform.AccessActions{
-		"accessibilityPerformPress":     platform.ActionPress,
-		"accessibilityPerformIncrement": platform.ActionIncrement,
-		"accessibilityPerformDecrement": platform.ActionDecrement,
-		"setAccessibilityValue:":        platform.ActionSetValue,
-		"setAccessibilitySelectedText:": platform.ActionSetValue,
-		"setAccessibilityFocused:":      platform.ActionFocus,
-		"setAccessibilityDisclosed:":    platform.ActionExpand,
+	allowed := map[objc.SEL]platform.AccessActions{
+		sel("accessibilityPerformPress"):     platform.ActionPress,
+		sel("accessibilityPerformIncrement"): platform.ActionIncrement,
+		sel("accessibilityPerformDecrement"): platform.ActionDecrement,
+		sel("setAccessibilityValue:"):        platform.ActionSetValue,
+		sel("setAccessibilitySelectedText:"): platform.ActionSetValue,
+		sel("setAccessibilityFocused:"):      platform.ActionFocus,
+		sel("setAccessibilityDisclosed:"):    platform.ActionExpand,
+	}
+	setValueSel := sel("setAccessibilityValue:")
+	setSelTextSel := sel("setAccessibilitySelectedText:")
+	showMenuSel := sel("accessibilityPerformShowMenu")
+	placeholderSel := sel("accessibilityPlaceholderValue")
+	textOnlySels := map[objc.SEL]bool{
+		sel("accessibilityInsertionPointLineNumber"):  true,
+		sel("accessibilityVisibleCharacterRange"):     true,
+		sel("accessibilityNumberOfCharacters"):        true,
+		sel("accessibilitySelectedText"):              true,
+		sel("accessibilitySelectedTextRange"):         true,
+		sel("accessibilityStringForRange:"):           true,
+		sel("accessibilityAttributedStringForRange:"): true,
+		sel("accessibilityLineForIndex:"):             true,
+		sel("accessibilityRangeForLine:"):             true,
+		sel("accessibilityFrameForRange:"):            true,
+		sel("setAccessibilitySelectedTextRange:"):     true,
 	}
 	classDef("MyGoAccessibilityElement", "NSAccessibilityElement", nil, []objc.MethodDef{
 		method("accessibilityFrame", func(self id, _ objc.SEL) NSRect {
@@ -1298,25 +1315,32 @@ func registerAccessClass() {
 				if el.node.States&platform.AccessReadOnly != 0 {
 					return false
 				}
-				return !textual(el.node.Role) || el.node.Actions&platform.ActionSetValue != 0
+				return textual(el.node.Role) && el.node.Actions&platform.ActionSetValue != 0
 			case "AXSelectedText":
 				return textual(el.node.Role) && el.node.Actions&platform.ActionSetValue != 0
 			case "AXFocused":
-				return true
+				return el.node.Actions&platform.ActionFocus != 0
 			case "AXDisclosing":
-				return el.node.Role == platform.RoleTreeItem
+				return el.node.Role == platform.RoleTreeItem && el.node.Actions&platform.ActionExpand != 0
 			}
 			return false
 		}),
 		method("isAccessibilitySelectorAllowed:", func(self id, cmd objc.SEL, selector objc.SEL) bool {
 			if el := b().accessElementOf(self); el != nil {
-				if selector == sel("accessibilityPerformShowMenu") {
+				if selector == showMenuSel {
 					return showsMenu(el.node)
 				}
-				for name, action := range allowed {
-					if sel(name) == selector {
-						return el.node.Actions&action != 0
+				if action, ok := allowed[selector]; ok {
+					if selector == setValueSel || selector == setSelTextSel {
+						return textual(el.node.Role) && el.node.Actions&action != 0
 					}
+					return el.node.Actions&action != 0
+				}
+				if selector == placeholderSel {
+					return textual(el.node.Role) && el.node.Placeholder != ""
+				}
+				if textOnlySels[selector] {
+					return textual(el.node.Role)
 				}
 			}
 			return byte(sendSuper(self, "MyGoAccessibilityElement", cmd, uintptr(selector))) != 0
