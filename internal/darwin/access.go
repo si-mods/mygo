@@ -53,6 +53,11 @@ type accessElement struct {
 	// cell's column (AXColumnHeaderUIElements).
 	headers []uint64
 	header  uint64
+	// tabs are the tabs of a RoleTabList, and activeTab the chosen one.
+	tabs      []uint64
+	activeTab uint64
+	// visibleRows are the visible rows of a list, table or outline.
+	visibleRows []uint64
 }
 
 var (
@@ -195,15 +200,89 @@ var accessRoles = map[platform.AccessRole][2]string{
 
 // orientation returns the NSAccessibilityOrientation of a node, as
 // aria-orientation: Vertical (1) or Horizontal (2) where the node says,
-// else Horizontal for a slider or a rule, Unknown (0) for others.
+// else Horizontal for a slider or a rule, inferred from bounds for a
+// splitter (Vertical when H >= W, else Horizontal), Unknown (0) for others.
 func orientation(n platform.AccessNode) int {
 	switch {
 	case n.States&platform.AccessVertical != 0:
 		return 1
 	case n.States&platform.AccessHorizontal != 0, n.Role == platform.RoleSlider || n.Role == platform.RoleSeparator:
 		return 2
+	case n.Role == platform.RoleSplitter:
+		if n.Bounds.H >= n.Bounds.W {
+			return 1
+		}
+		return 2
 	}
 	return 0
+}
+
+// rangedValue reports whether a node carries an active numeric range:
+// splitters without an explicit range (Max <= Min) omit range attributes.
+func rangedValue(n platform.AccessNode) bool {
+	return n.Role.Ranged() && (n.Role != platform.RoleSplitter || n.Max > n.Min)
+}
+
+func rectsIntersect(a, b platform.RectF) bool {
+	return a.X < b.X+b.W && a.X+a.W > b.X && a.Y < b.Y+b.H && a.Y+a.H > b.Y
+}
+
+func scrollClipBounds(nodes []platform.AccessNode, idx int) []platform.RectF {
+	var clips []platform.RectF
+	for p := idx; p >= 0 && p < len(nodes); p = nodes[p].Parent {
+		if nodes[p].Role == platform.RoleScroll && nodes[p].Bounds.W > 0 && nodes[p].Bounds.H > 0 {
+			clips = append(clips, nodes[p].Bounds)
+		}
+	}
+	return clips
+}
+
+func (s *surface) elementObjs(ids []uint64) []id {
+	objs := make([]id, 0, len(ids))
+	for _, cid := range ids {
+		if c := s.elements[cid]; c != nil {
+			objs = append(objs, c.obj)
+		}
+	}
+	return objs
+}
+
+func (s *surface) collectTabs(children []uint64, tabIDs *[]uint64, activeTab *uint64) {
+	for _, cid := range children {
+		c := s.elements[cid]
+		if c == nil {
+			continue
+		}
+		switch c.node.Role {
+		case platform.RoleTabList:
+			continue
+		case platform.RoleTab:
+			*tabIDs = append(*tabIDs, cid)
+			if *activeTab == 0 && c.node.States&platform.AccessChecked != 0 {
+				*activeTab = cid
+			}
+		default:
+			s.collectTabs(c.children, tabIDs, activeTab)
+		}
+	}
+}
+
+func (el *accessElement) visibleChildObjs() []id {
+	sb := el.node.Bounds
+	hasScrollBounds := sb.W > 0 && sb.H > 0
+	objs := make([]id, 0, len(el.children))
+	for _, cid := range el.children {
+		c := el.s.elements[cid]
+		if c == nil || c.node.States&platform.AccessOffscreen != 0 {
+			continue
+		}
+		cb := c.node.Bounds
+		if hasScrollBounds && cb.W > 0 && cb.H > 0 && !rectsIntersect(cb, sb) {
+			continue
+		}
+		objs = append(objs, c.obj)
+	}
+	return objs
 }
 
 // errorMessages reports whether a node points at the elements holding its
@@ -425,7 +504,7 @@ func toggle(r platform.AccessRole) bool {
 // valueText reports whether a node of a range has a text for its value, as
 // aria-valuetext, which Core-AAM maps to AXValueDescription beside the
 // number.
-func valueText(n platform.AccessNode) bool { return n.Role.Ranged() && n.Value != "" }
+func valueText(n platform.AccessNode) bool { return rangedValue(n) && n.Value != "" }
 
 // valueOf returns the value of a node as AppKit wants it: a number for
 // toggles, disclosures and ranges, a string for texts.
@@ -443,7 +522,7 @@ func valueOf(n platform.AccessNode) id {
 			v = 1
 		}
 		return nsNumberInt(v)
-	case n.Role.Ranged():
+	case rangedValue(n):
 		if n.Now < n.Min {
 			return 0 // a progress of unknown length
 		}
@@ -499,18 +578,22 @@ func (el *accessElement) apply(n platform.AccessNode, fresh bool) (valueChanged 
 	if orient := orientation(n); orient != 0 && fresh || !fresh && orient != orientation(o) {
 		send(obj, "setAccessibilityOrientation:", uintptr(orient))
 	}
-	if n.Role.Ranged() {
-		if fresh || n.Min != o.Min || n.Max != o.Max {
+	if rangedValue(n) {
+		if fresh || !rangedValue(o) || n.Min != o.Min || n.Max != o.Max {
 			send(obj, "setAccessibilityMinValue:", uintptr(msgFloatID(class("NSNumber"), sel("numberWithDouble:"), n.Min)))
 			send(obj, "setAccessibilityMaxValue:", uintptr(msgFloatID(class("NSNumber"), sel("numberWithDouble:"), n.Max)))
 		}
+	} else if !fresh && rangedValue(o) {
+		send(obj, "setAccessibilityMinValue:", 0)
+		send(obj, "setAccessibilityMaxValue:", 0)
 	}
 	// The state of a toggle is its value; a row's choice is not, which its
-	// table tells (AXSelectedRowsChanged).
+	// table tells (AXSelectedRowsChanged). RoleTabList's AXValue is its
+	// active tab element, managed separately after children are synced.
 	toggled := toggle(n.Role) && n.States&(platform.AccessChecked|platform.AccessMixed) != o.States&(platform.AccessChecked|platform.AccessMixed) ||
 		n.Role == platform.RoleDisclosure && n.States&platform.AccessExpanded != o.States&platform.AccessExpanded
-	if fresh || n.Value != o.Value || n.Now != o.Now || toggled || n.Role == platform.RoleText && n.Label != o.Label ||
-		n.Role == platform.RoleHeading && n.Level != o.Level {
+	if n.Role != platform.RoleTabList && (fresh || o.Role == platform.RoleTabList || n.Value != o.Value || n.Now != o.Now || toggled ||
+		n.Role == platform.RoleText && n.Label != o.Label || n.Role == platform.RoleHeading && n.Level != o.Level) {
 		send(obj, "setAccessibilityValue:", uintptr(valueOf(n)))
 		valueChanged = !fresh
 	}
@@ -615,7 +698,7 @@ func (s *surface) updateAccessibility(tree *platform.AccessTree) {
 		}
 		changed := false
 		objs := make([]id, len(tree.Nodes))
-		var valueChanged, busyChanged []id
+		var valueChanged, busyChanged, titleChanged, expandedChanged, rowExpanded, rowCollapsed []id
 		// Text fields whose selection alone moved, and how.
 		type moved struct {
 			obj id
@@ -645,6 +728,20 @@ func (s *surface) updateAccessibility(tree *platform.AccessTree) {
 			} else {
 				wasBusy := el.node.States & platform.AccessBusy
 				o := &el.node
+				if n.Label != o.Label {
+					titleChanged = append(titleChanged, el.obj)
+				}
+				if n.States&platform.AccessExpanded != o.States&platform.AccessExpanded {
+					if n.Role == platform.RoleTreeItem {
+						if n.States&platform.AccessExpanded != 0 {
+							rowExpanded = append(rowExpanded, el.obj)
+						} else {
+							rowCollapsed = append(rowCollapsed, el.obj)
+						}
+					} else if expands(n) {
+						expandedChanged = append(expandedChanged, el.obj)
+					}
+				}
 				if textual(n.Role) && textual(o.Role) && n.Value == o.Value && (n.SelStart != o.SelStart || n.SelEnd != o.SelEnd) {
 					selMoved = append(selMoved, moved{el.obj, platform.SelectionChange(n.Value, o.SelStart, o.SelEnd, n.SelStart, n.SelEnd)})
 				}
@@ -706,6 +803,41 @@ func (s *surface) updateAccessibility(tree *platform.AccessTree) {
 				v.accessParent = 0
 			}
 		}
+		// Tab groups: AXTabs (all tabs belonging to the group) and AXValue
+		// (the selected tab element), plus scroll areas' visible children.
+		for _, n := range tree.Nodes {
+			el := s.elements[n.ID]
+			if n.Role == platform.RoleScroll && respondsTo(el.obj, "setAccessibilityVisibleChildren:") {
+				send(el.obj, "setAccessibilityVisibleChildren:", uintptr(nsArray(el.visibleChildObjs()...)))
+			}
+			if n.Role != platform.RoleTabList {
+				if el.tabs != nil || el.activeTab != 0 {
+					el.tabs, el.activeTab = nil, 0
+					send(el.obj, "setAccessibilityTabs:", 0)
+				}
+				continue
+			}
+			var tabIDs []uint64
+			var activeTab uint64
+			s.collectTabs(el.children, &tabIDs, &activeTab)
+			if fresh[n.ID] || !slices.Equal(el.tabs, tabIDs) {
+				el.tabs = tabIDs
+				send(el.obj, "setAccessibilityTabs:", uintptr(nsArray(s.elementObjs(tabIDs)...)))
+			}
+			if fresh[n.ID] || el.activeTab != activeTab {
+				el.activeTab = activeTab
+				var activeObj id
+				if activeTab != 0 {
+					if tab := s.elements[activeTab]; tab != nil {
+						activeObj = tab.obj
+					}
+				}
+				send(el.obj, "setAccessibilityValue:", uintptr(activeObj))
+				if !fresh[n.ID] {
+					valueChanged = append(valueChanged, el.obj)
+				}
+			}
+		}
 		// Lists, tables and grids: their rows, those that show, those
 		// chosen, and how many they have, built or not. A list's own rows
 		// say where they are among all, as do those of a grid the app
@@ -718,6 +850,7 @@ func (s *surface) updateAccessibility(tree *platform.AccessTree) {
 				continue
 			}
 			el := s.elements[n.ID]
+			scrollBounds := scrollClipBounds(tree.Nodes, i)
 			// The column headers, in the first row that has them, which
 			// VoiceOver reads with the cells of their columns.
 			var headers []uint64
@@ -733,7 +866,7 @@ func (s *surface) updateAccessibility(tree *platform.AccessTree) {
 			}
 			el.headers = headers
 			var rows, shown, chosen []id
-			var chosenIDs []uint64
+			var shownIDs, chosenIDs []uint64
 			itemsSet := 0
 			for _, cid := range children[i] {
 				c := s.elements[cid]
@@ -758,8 +891,18 @@ func (s *surface) updateAccessibility(tree *platform.AccessTree) {
 					// they are in (aria-setsize).
 					itemsSet = max(itemsSet, c.node.SetSize)
 				}
-				if c.node.States&platform.AccessOffscreen == 0 {
+				visible := c.node.States&platform.AccessOffscreen == 0
+				if visible && c.node.Bounds.W > 0 && c.node.Bounds.H > 0 {
+					for _, sb := range scrollBounds {
+						if !rectsIntersect(c.node.Bounds, sb) {
+							visible = false
+							break
+						}
+					}
+				}
+				if visible {
 					shown = append(shown, c.obj)
+					shownIDs = append(shownIDs, cid)
 				}
 				// A row holding a chosen cell is chosen, as NSTableView
 				// tells the cells chosen by their rows: VoiceOver reads a
@@ -774,6 +917,7 @@ func (s *surface) updateAccessibility(tree *platform.AccessTree) {
 					chosenIDs = append(chosenIDs, cid)
 				}
 			}
+			el.visibleRows = shownIDs
 			count := n.SetSize
 			if count == 0 {
 				count = n.RowCount
@@ -870,11 +1014,27 @@ func (s *surface) updateAccessibility(tree *platform.AccessTree) {
 		if s.w.closed || s.accessDead {
 			return
 		}
+		oldFocus := s.access.Focus
+		announcements, alerts := tree.Announcements, tree.Alerts
+		s.access = *tree
+		s.access.Announcements, s.access.Alerts = nil, nil
 		if changed {
 			postNote(s.view, "AXLayoutChanged")
 		}
 		for _, obj := range valueChanged {
 			postNote(obj, "AXValueChanged")
+		}
+		for _, obj := range titleChanged {
+			postNote(obj, "AXTitleChanged")
+		}
+		for _, obj := range expandedChanged {
+			postNote(obj, "AXExpandedChanged")
+		}
+		for _, obj := range rowExpanded {
+			postNote(obj, "AXRowExpanded")
+		}
+		for _, obj := range rowCollapsed {
+			postNote(obj, "AXRowCollapsed")
 		}
 		for _, m := range selMoved {
 			postSelectionChange(m.obj, m.c)
@@ -888,19 +1048,19 @@ func (s *surface) updateAccessibility(tree *platform.AccessTree) {
 		for _, obj := range busyChanged {
 			postNote(obj, "AXElementBusyChanged")
 		}
-		if tree.Focus != s.access.Focus {
-			if el := s.elements[tree.Focus]; el != nil {
+		if tree.Focus != oldFocus {
+			if tree.Focus == 0 {
+				postNote(s.view, "AXFocusedUIElementChanged")
+			} else if el := s.elements[tree.Focus]; el != nil {
 				postNote(el.obj, "AXFocusedUIElementChanged")
 			}
 		}
-		for _, text := range slices.Concat(chosenNews, tree.Announcements) {
+		for _, text := range slices.Concat(chosenNews, announcements) {
 			announce(s.w.b.app, text, false)
 		}
-		for _, text := range tree.Alerts {
+		for _, text := range alerts {
 			announce(s.w.b.app, text, true)
 		}
-		s.access = *tree
-		s.access.Announcements, s.access.Alerts = nil, nil
 	})
 }
 
@@ -1098,11 +1258,24 @@ func registerAccessClass() {
 				if r != platform.RoleCell {
 					more = append(more, "AXSortDirection") // as WebKit's headers
 				}
-			case r.Tabular():
-				more = []string{"AXSelectedRows", "AXSelectedCells"}
-				if el.headers != nil {
-					more = append(more, "AXColumnHeaderUIElements")
+			case r.Tabular() || r == platform.RoleList || r == platform.RoleTree:
+				more = []string{"AXVisibleRows", "AXSelectedRows"}
+				if r.Tabular() {
+					more = append(more, "AXSelectedCells")
+					if el.headers != nil {
+						more = append(more, "AXColumnHeaderUIElements")
+					}
 				}
+			case r == platform.RoleScroll:
+				more = []string{"AXVisibleChildren"}
+			case r == platform.RoleTabList:
+				more = []string{"AXTabs", "AXValue"}
+			}
+			if orientation(el.node) != 0 {
+				more = append(more, "AXOrientation")
+			}
+			if rangedValue(el.node) {
+				more = append(more, "AXMinValue", "AXMaxValue", "AXValue")
 			}
 			if roleDescription(el.node) != "" {
 				more = append(more, "AXRoleDescription")
@@ -1232,27 +1405,59 @@ func registerAccessClass() {
 					if cell(el.node.Role) && i > 0 {
 						return send(class("NSValue"), "valueWithRange:", uintptr(i-1), uintptr(n))
 					}
-				case "AXSelectedCells", "AXSelectedRows", "AXColumnHeaderUIElements":
+				case "AXSelectedCells", "AXSelectedRows", "AXColumnHeaderUIElements", "AXVisibleRows":
+					r := el.node.Role
 					var ids []uint64
 					switch {
-					case el.node.Role.Tabular() && stringOf(attr) == "AXSelectedCells":
+					case (r.Tabular() || r == platform.RoleList || r == platform.RoleTree) && stringOf(attr) == "AXVisibleRows":
+						ids = el.visibleRows
+					case r.Tabular() && stringOf(attr) == "AXSelectedCells":
 						ids = el.chosenCells
-					case el.node.Role.Tabular() && stringOf(attr) == "AXSelectedRows":
+					case (r.Tabular() || r == platform.RoleList || r == platform.RoleTree) && stringOf(attr) == "AXSelectedRows":
 						ids = el.chosen
-					case el.node.Role.Tabular():
+					case r.Tabular():
 						ids = el.headers
-					case cell(el.node.Role) && el.header != 0:
+					case cell(r) && el.header != 0:
 						ids = []uint64{el.header}
 					default:
 						return sendSuper(self, "MyGoAccessibilityElement", cmd, uintptr(attr))
 					}
-					objs := make([]id, 0, len(ids))
-					for _, cid := range ids {
-						if c := el.s.elements[cid]; c != nil {
-							objs = append(objs, c.obj)
-						}
+					return nsArray(el.s.elementObjs(ids)...)
+				case "AXVisibleChildren":
+					if el.node.Role == platform.RoleScroll {
+						return nsArray(el.visibleChildObjs()...)
 					}
-					return nsArray(objs...)
+				case "AXTabs":
+					if el.node.Role == platform.RoleTabList {
+						return nsArray(el.s.elementObjs(el.tabs)...)
+					}
+				case "AXOrientation":
+					switch orientation(el.node) {
+					case 1:
+						return nsString("AXVerticalOrientation")
+					case 2:
+						return nsString("AXHorizontalOrientation")
+					}
+				case "AXMinValue":
+					if rangedValue(el.node) {
+						return msgFloatID(class("NSNumber"), sel("numberWithDouble:"), el.node.Min)
+					}
+				case "AXMaxValue":
+					if rangedValue(el.node) {
+						return msgFloatID(class("NSNumber"), sel("numberWithDouble:"), el.node.Max)
+					}
+				case "AXValue":
+					if el.node.Role == platform.RoleTabList {
+						if el.activeTab != 0 {
+							if t := el.s.elements[el.activeTab]; t != nil {
+								return t.obj
+							}
+						}
+						return 0
+					}
+					if rangedValue(el.node) {
+						return valueOf(el.node)
+					}
 				case "AXSortDirection":
 					if r := el.node.Role; r == platform.RoleColumnHeader || r == platform.RoleRowHeader {
 						switch {
@@ -1315,7 +1520,7 @@ func registerAccessClass() {
 				if el.node.States&platform.AccessReadOnly != 0 {
 					return false
 				}
-				return textual(el.node.Role) && el.node.Actions&platform.ActionSetValue != 0
+				return (textual(el.node.Role) || el.node.Role == platform.RoleSplitter) && el.node.Actions&platform.ActionSetValue != 0
 			case "AXSelectedText":
 				return textual(el.node.Role) && el.node.Actions&platform.ActionSetValue != 0
 			case "AXFocused":
@@ -1332,6 +1537,9 @@ func registerAccessClass() {
 				}
 				if action, ok := allowed[selector]; ok {
 					if selector == setValueSel || selector == setSelTextSel {
+						if selector == setValueSel && el.node.Role == platform.RoleSplitter {
+							return el.node.Actions&action != 0
+						}
 						return textual(el.node.Role) && el.node.Actions&action != 0
 					}
 					return el.node.Actions&action != 0
@@ -1423,7 +1631,7 @@ func registerAccessClass() {
 			if el == nil || !secret(el.node) || el.s.updating {
 				sendSuper(self, "MyGoAccessibilityElement", cmd, uintptr(value))
 			}
-			if el != nil && textual(el.node.Role) {
+			if el != nil && (textual(el.node.Role) || el.node.Role == platform.RoleSplitter && el.node.Actions&platform.ActionSetValue != 0) {
 				el.act(platform.AccessSetValue, stringOf(value))
 			}
 		}),

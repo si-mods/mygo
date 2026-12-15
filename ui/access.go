@@ -514,7 +514,10 @@ func (e *engine) accessActions(id nodeID, an *platform.AccessNode, scrolled bool
 	if an.States&platform.AccessFocusable != 0 {
 		a |= platform.ActionFocus
 	}
-	if n.flags&flagClickable != 0 && !e.pointerOnly(id) || an.Role == platform.RoleLink && an.States&platform.AccessFocusable != 0 {
+	x := e.ext[id]
+	if an.Role != platform.RoleSplitter &&
+		(n.flags&flagClickable != 0 && !e.pointerOnly(id) && (an.Role != platform.RoleText || x != nil && x.onClick != nil) ||
+			an.Role == platform.RoleLink && an.States&platform.AccessFocusable != 0) {
 		a |= platform.ActionPress
 	}
 	if an.Role == platform.RoleSlider || an.Role == platform.RoleStepper {
@@ -523,7 +526,7 @@ func (e *engine) accessActions(id nodeID, an *platform.AccessNode, scrolled bool
 	if an.States&platform.AccessExpandable != 0 {
 		a |= platform.ActionExpand
 	}
-	if x := e.ext[id]; x != nil {
+	if x != nil {
 		if _, ok := x.widget.(accessEditor); ok {
 			a |= platform.ActionSetValue
 		}
@@ -538,10 +541,24 @@ func (e *engine) accessActions(id nodeID, an *platform.AccessNode, scrolled bool
 }
 
 // pointerOnly reports whether the presses of id are a gesture of the
-// pointer alone (nodeExt.pointerOnly).
+// pointer alone (nodeExt.pointerOnly, or text selection without a click handler).
 func (e *engine) pointerOnly(id nodeID) bool {
 	x := e.ext[id]
-	return x != nil && x.pointerOnly
+	if x == nil {
+		return false
+	}
+	if x.pointerOnly {
+		return true
+	}
+	if x.onClick == nil && x.onPress == nil {
+		if tn, ok := x.widget.(*textNode); ok && (tn.selectable || tn.links) {
+			return true
+		}
+		if sc := x.scoped(); sc != nil && sc.made {
+			return true
+		}
+	}
+	return false
 }
 
 // gridChoice makes a table or a grid whose rows or cells say whether they

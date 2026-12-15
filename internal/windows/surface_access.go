@@ -377,12 +377,12 @@ func (e *uiaElement) supports(i int) bool {
 	case ifaceScrollItem:
 		return n.Actions&platform.ActionScrollIntoView != 0
 	case ifaceRangeValue:
-		return n.Role.Ranged()
+		return rangedValue(n)
 	case ifaceValue:
 		// A range with a text for its value (aria-valuetext) gives it
 		// as the Value pattern's beside RangeValue, as Core-AAM maps it.
 		return n.Role == platform.RoleTextField || n.Role == platform.RolePopUpButton || n.Role == platform.RoleComboBox ||
-			n.Role == platform.RoleColorWell || n.Role.Ranged() && n.Value != ""
+			n.Role == platform.RoleColorWell || rangedValue(n) && n.Value != ""
 	case ifaceText:
 		// Text fields' text, by characters, formats, words and lines,
 		// with the formats of a rich text's runs; a password's is not.
@@ -810,6 +810,12 @@ func expandState(n platform.AccessNode) int32 {
 		return 3 // ExpandCollapseState_LeafNode
 	}
 	return 0
+}
+
+// rangedValue reports whether a node carries an active numeric range:
+// splitters without an explicit range (Max <= Min) omit RangeValue.
+func rangedValue(n platform.AccessNode) bool {
+	return n.Role.Ranged() && (n.Role != platform.RoleSplitter || n.Max > n.Min)
 }
 
 // rangeValue is the value of a slider or progress bar, the minimum for a

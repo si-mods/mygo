@@ -284,11 +284,17 @@ func (k accessKind) gtype() ptr {
 	return accessNodeType
 }
 
+// rangedValue reports whether a node carries an active numeric range:
+// splitters without an explicit range (Max <= Min) omit range attributes.
+func rangedValue(n *platform.AccessNode) bool {
+	return n.Role.Ranged() && (n.Role != platform.RoleSplitter || n.Max > n.Min)
+}
+
 // kindOf returns the type of a node's element: a text field's, a combo
 // box's and a text's have text, a range's its value.
 func kindOf(n *platform.AccessNode) accessKind {
 	switch {
-	case n.Role.Ranged():
+	case rangedValue(n):
 		return kindRange
 	case n.Role == platform.RoleTextField || n.Role == platform.RoleComboBox || labelText(n.Role):
 		return kindText
@@ -514,7 +520,7 @@ func accessAttrs(n, parent *platform.AccessNode) []accessAttr {
 	case n.States&platform.AccessSortOther != 0:
 		add(attrProp, propSort, accessValue{i: 3})
 	}
-	if n.Role.Ranged() {
+	if rangedValue(n) {
 		add(attrProp, propValueMax, accessValue{f: n.Max})
 		add(attrProp, propValueMin, accessValue{f: n.Min})
 		if n.Now >= n.Min { // a progress of unknown length has none
