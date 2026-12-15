@@ -164,6 +164,18 @@ func (el Element) Controls(target Element) Element {
 	return el
 }
 
+// PointerOnly marks the element's presses as pointer-only gestures, such as
+// pane focus-on-press or drag handles, so assistive technology does not expose
+// a press action (ActionPress / AXPress) for it.
+func (el Element) PointerOnly() Element {
+	if id := el.node(); id != 0 {
+		e := el.c.e
+		e.x(id).pointerOnly = true
+		e.mark(id, dirtyAccess)
+	}
+	return el
+}
+
 // inert reports whether id is in an element that ignores input
 // (IgnoreInput).
 func (e *engine) inert(id nodeID) bool {

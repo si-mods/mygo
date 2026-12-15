@@ -280,7 +280,7 @@ func (r AccessRole) Tabular() bool {
 // Ranged reports whether nodes of a role have a value in a range (Min,
 // Max and Now).
 func (r AccessRole) Ranged() bool {
-	return r == RoleSlider || r == RoleProgress || r == RoleMeter || r == RoleStepper
+	return r == RoleSlider || r == RoleProgress || r == RoleMeter || r == RoleStepper || r == RoleSplitter
 }
 
 // Live returns how content changing in a live region of a role is read,

@@ -16,7 +16,7 @@ func TestAccessRoleQuestions(t *testing.T) {
 			t.Errorf("%d holds no rows of cells, but Tabular says so", r)
 		}
 	}
-	for _, r := range []AccessRole{RoleSlider, RoleProgress, RoleMeter, RoleStepper} {
+	for _, r := range []AccessRole{RoleSlider, RoleProgress, RoleMeter, RoleStepper, RoleSplitter} {
 		if !r.Ranged() {
 			t.Errorf("%d has a value in a range, but Ranged says no", r)
 		}
