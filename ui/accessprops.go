@@ -213,6 +213,40 @@ func presentational(r platform.AccessRole) bool {
 	return false
 }
 
+// interactiveRole reports whether r is an interactive control role that
+// stays in the accessibility tree even inside a presentational ancestor
+// (such as a close button inside a tab or a disclosure inside a button).
+func interactiveRole(r platform.AccessRole) bool {
+	switch r {
+	case platform.RoleButton, platform.RoleDisclosure, platform.RoleMenuButton,
+		platform.RoleToggleButton, platform.RolePopUpButton, platform.RoleCheckBox,
+		platform.RoleRadio, platform.RoleSwitch, platform.RoleLink,
+		platform.RoleSlider, platform.RoleStepper, platform.RoleTextField,
+		platform.RoleComboBox, platform.RoleTab, platform.RoleColorWell,
+		platform.RoleMenuItem, platform.RoleMenuItemCheckBox, platform.RoleMenuItemRadio:
+		return true
+	}
+	return false
+}
+
+// keptInPresentational reports whether id is an explicitly interactive or
+// semantic child that should still be exposed inside a presentational
+// ancestor.
+func (e *engine) keptInPresentational(id nodeID) bool {
+	n := e.n(id)
+	x := e.ext[id]
+	if x == nil || x.role == RoleNone {
+		return false
+	}
+	if interactiveRole(x.role) {
+		return true
+	}
+	if n.flags&(flagClickable|flagFocusable) != 0 && (x.role != 0 || x.label != "") {
+		return true
+	}
+	return false
+}
+
 // innerText returns the texts inside id, joined by spaces: an element
 // with a Label gives its label in place of its texts, as a name from
 // content takes a descendant's aria-label on the web, and one hidden

@@ -1490,6 +1490,12 @@ type Preferences struct {
 	// HighContrast asks for more contrast: macOS's Increase Contrast,
 	// Windows's contrast themes, the desktop portal's higher contrast.
 	HighContrast bool
+	// DifferentiateWithoutColor asks not to rely on color alone to convey
+	// information: macOS's Differentiate Without Color.
+	DifferentiateWithoutColor bool
+	// ShowButtonShapes asks to make interactive button boundaries visible:
+	// macOS's Show Toolbar Button Shapes / Button Shapes.
+	ShowButtonShapes bool
 	// TextScale is how many times larger than usual text should be, as
 	// Windows's and GNOME's text size settings say; 0 or 1 for usual.
 	TextScale float64

@@ -19,6 +19,12 @@ type Preferences struct {
 	// HighContrast asks for more contrast: the default themes then draw
 	// borders and secondary text stronger, and the focus ring opaque.
 	HighContrast bool
+	// DifferentiateWithoutColor asks not to rely on color alone to convey
+	// information: macOS's Differentiate Without Color.
+	DifferentiateWithoutColor bool
+	// ShowButtonShapes asks to make interactive button boundaries visible:
+	// macOS's Show Toolbar Button Shapes / Button Shapes.
+	ShowButtonShapes bool
 	// Accent is the accent color the user chose, which the default themes
 	// take (Theme.WithAccent); unset where the desktop has none.
 	Accent style.Color

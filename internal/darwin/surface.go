@@ -597,6 +597,9 @@ func (s *surface) FrameNow() {
 // draws what the one left would have, and the content draws that one no
 // more: deferred holds only while the last frame sent was left.
 func (s *surface) frameNow(paced bool) {
+	if accessActive.Load() && !s.accessOn {
+		s.accessRequested()
+	}
 	s.resized = false
 	s.framePass = caPass
 	armPass()

@@ -221,6 +221,7 @@ func (e *engine) followed(t *Theme) *Theme {
 func platformPreferences(p platform.Preferences) Preferences {
 	pr := Preferences{
 		ReduceMotion: p.ReduceMotion, ReduceTransparency: p.ReduceTransparency, HighContrast: p.HighContrast,
+		DifferentiateWithoutColor: p.DifferentiateWithoutColor, ShowButtonShapes: p.ShowButtonShapes,
 		TextScale: float32(p.TextScale), Pointer: PointerAccuracy(p.Pointer), AnyPointer: PointerAccuracy(p.AnyPointer),
 		NoHover: p.NoHover, NoAnyHover: p.NoAnyHover,
 	}

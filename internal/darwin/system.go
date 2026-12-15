@@ -352,6 +352,13 @@ func (t theme) Preferences() platform.Preferences {
 		p.ReduceMotion = sendBool(ws, "accessibilityDisplayShouldReduceMotion")
 		p.ReduceTransparency = sendBool(ws, "accessibilityDisplayShouldReduceTransparency")
 		p.HighContrast = sendBool(ws, "accessibilityDisplayShouldIncreaseContrast")
+		p.DifferentiateWithoutColor = sendBool(ws, "accessibilityDisplayShouldDifferentiateWithoutColor")
+		switch {
+		case respondsTo(ws, "accessibilityDisplayShouldShowButtonShapes"):
+			p.ShowButtonShapes = sendBool(ws, "accessibilityDisplayShouldShowButtonShapes")
+		case respondsTo(ws, "accessibilityDisplayShouldShowToolbarButtonShapes"):
+			p.ShowButtonShapes = sendBool(ws, "accessibilityDisplayShouldShowToolbarButtonShapes")
+		}
 		// The accent, as the app's appearance draws it.
 		var c id
 		appearance := class("NSAppearance")
