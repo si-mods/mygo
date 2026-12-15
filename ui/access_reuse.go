@@ -45,10 +45,10 @@ type accessKey struct {
 }
 
 // accessEntry packs how the walk enters a node: unavailable, disabled, in
-// a scroll container, in a text.
-func accessEntry(off, gone, scrolled, inText bool) uint8 {
+// a scroll container, in a text, in a presentational ancestor.
+func accessEntry(off, gone, scrolled, inText, pres bool) uint8 {
 	var b uint8
-	for i, f := range [4]bool{off, gone, scrolled, inText} {
+	for i, f := range [5]bool{off, gone, scrolled, inText, pres} {
 		if f {
 			b |= 1 << i
 		}

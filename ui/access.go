@@ -188,8 +188,8 @@ func (e *engine) accessTreeIn(t *platform.AccessTree, tell bool) {
 	// and reports whether what it described depends on more than the
 	// nodes marked (volatile, accessReuse). rolesSame tells that the
 	// nodes around it have the roles they had in the tree told last.
-	var walk func(id nodeID, parent int, off, gone, scrolled, inText, rolesSame bool, clip Rect) bool
-	walk = func(id nodeID, parent int, off, gone, scrolled, inText, rolesSame bool, clip Rect) (volatile bool) {
+	var walk func(id nodeID, parent int, off, gone, scrolled, inText, pres, rolesSame bool, clip Rect) bool
+	walk = func(id nodeID, parent int, off, gone, scrolled, inText, pres, rolesSame bool, clip Rect) (volatile bool) {
 		n := e.n(id)
 		if n.flags&(flagHidden|flagExiting) != 0 || e.style(id).Invisible || e.inertRoot(id) {
 			// Nor is what is going, as a page a Router leaves.
@@ -209,7 +209,7 @@ func (e *engine) accessTreeIn(t *platform.AccessTree, tell bool) {
 			}
 			off = off || x.accessDisabled
 		}
-		entry := accessEntry(off, gone, scrolled, inText)
+		entry := accessEntry(off, gone, scrolled, inText, pres)
 		if reuse && rolesSame && e.accessReuse(t, id, n, parent, entry, clip) {
 			return false
 		}
@@ -223,8 +223,8 @@ func (e *engine) accessTreeIn(t *platform.AccessTree, tell bool) {
 		volatile = x != nil && (x.access != nil || x.rel != nil || len(x.controls) > 0 || x.accessIn != nil || x.accessFold)
 		childRoles := rolesSame
 		at := parent
-		leaf := false
-		if n.kind != kindGroup && e.says(id) && !(inText && e.plainText(id)) {
+		childPres := pres
+		if n.kind != kindGroup && e.says(id) && !(inText && e.plainText(id)) && (!pres || e.keptInPresentational(id)) {
 			// Made in its place in the tree, which keeps its memory from
 			// frame to frame (tellAccess): a node of its own would be one
 			// more allocation a node a frame, as the describers take it.
@@ -268,6 +268,9 @@ func (e *engine) accessTreeIn(t *platform.AccessTree, tell bool) {
 			}
 			if n.state&stateChecked != 0 {
 				an.States |= platform.AccessChecked
+			}
+			if in := e.inputExtOf(id); in != nil && in.pass {
+				an.States |= platform.AccessPassThrough
 			}
 			if an.Role >= RoleOption {
 				var st platform.AccessStates
@@ -338,8 +341,11 @@ func (e *engine) accessTreeIn(t *platform.AccessTree, tell bool) {
 				an.Role = platform.RoleGroup
 			}
 			// The children of a button, a check box or a slider are
-			// presentational: it reads alone, named by what is inside it.
-			if leaf = n.kind != kindText && presentational(an.Role); leaf && an.Label == "" {
+			// presentational: text and decorative children name it without
+			// becoming nodes of their own, while explicitly interactive
+			// children inside it still survive in the accessibility tree.
+			presNode := n.kind != kindText && presentational(an.Role)
+			if presNode && an.Label == "" {
 				an.Label = e.innerText(id)
 			} else if an.Label == "" && n.kind != kindText && namedByContent(an.Role) {
 				// Rows, items, headers, headings, links and statuses are
@@ -366,6 +372,7 @@ func (e *engine) accessTreeIn(t *platform.AccessTree, tell bool) {
 				e.accessDerivedNew = e.accessDerivedNew[:len(e.accessDerivedNew)-1]
 			} else {
 				at = len(t.Nodes) - 1
+				childPres = presNode
 				if reuse {
 					childRoles = rolesSame && e.accessRoleWas(id, an.Role)
 				}
@@ -388,18 +395,12 @@ func (e *engine) accessTreeIn(t *platform.AccessTree, tell bool) {
 				}
 			}
 		}
-		if leaf {
-			if record {
-				e.recordAccess(id, n, start, len(t.Nodes), entry, clip, volatile)
-			}
-			return volatile
-		}
 		if x != nil && (x.virt != nil || x.contentH != 0 || x.contentW != 0) {
 			scrolled = true
 		}
 		inText = inText || n.kind == kindText
 		for c := n.first; c != 0; c = e.n(c).next {
-			if walk(c, at, off, gone, scrolled, inText, childRoles, clip) {
+			if walk(c, at, off, gone, scrolled, inText, childPres, childRoles, clip) {
 				volatile = true
 			}
 		}
@@ -414,10 +415,10 @@ func (e *engine) accessTreeIn(t *platform.AccessTree, tell bool) {
 	if m := e.topModal(); m >= 0 {
 		start = m
 	} else {
-		walk(e.root, -1, false, false, false, false, true, window)
+		walk(e.root, -1, false, false, false, false, false, true, window)
 	}
 	for _, l := range e.layers[start:] {
-		walk(l.root, -1, false, false, false, false, true, window)
+		walk(l.root, -1, false, false, false, false, false, true, window)
 	}
 	e.gridChoice(t)
 	setPositions(t, e.accessDerivedNew)

@@ -105,6 +105,8 @@ type toastEntry struct {
 	cancel func()
 	// focused says the focus is on one of its buttons.
 	focused bool
+	// announced says this entry has been announced once when shown.
+	announced bool
 }
 
 func (c *Context) toaster() *toaster {
@@ -252,9 +254,40 @@ func (t ToastParts) button() Element {
 	})
 }
 
+// toastSay returns the polite announcement text of a toast.
+func toastSay(t Toast) string {
+	say := t.Title
+	if t.Description != "" {
+		say += ". " + t.Description
+	}
+	return say
+}
+
+// hasAlertRole reports whether id or any descendant has RoleAlert, in which
+// case liveRegions announces it assertively and Toast must not also post a
+// polite announcement.
+func hasAlertRole(e *engine, id nodeID) bool {
+	if id == 0 {
+		return false
+	}
+	if x := e.ext[id]; x != nil && x.role == RoleAlert {
+		return true
+	}
+	for c := e.n(id).first; c != 0; c = e.n(c).next {
+		if hasAlertRole(e, c) {
+			return true
+		}
+	}
+	return false
+}
+
 // custom makes a toast of ToastViewportBase.
 func (ts *toaster) custom(t *toastEntry) {
-	root := Column().Role(RoleStatus).Label(t.Title)
+	role := RoleStatus
+	if t.Type == "error" {
+		role = RoleAlert
+	}
+	root := Column().Role(role).Label(t.Title)
 	root.OnKey(func(k KeyEvent) bool {
 		if k.Key == KeyEscape && k.Mods == 0 {
 			ts.close(t)
@@ -263,17 +296,25 @@ func (ts *toaster) custom(t *toastEntry) {
 		return false
 	})
 	root.Children(func() { ts.toast(ToastParts{Toast: t.Toast, Root: root, ts: ts, en: t}) })
+	if !t.announced {
+		t.announced = true
+		if !hasAlertRole(ts.c.e, root.node()) {
+			ts.c.Announce(toastSay(t.Toast))
+		}
+	}
 }
 
 // row makes a toast.
 func (ts *toaster) row(t *toastEntry) {
 	var errorLook style.Attr
+	role := RoleStatus
 	if t.Type == "error" {
+		role = RoleAlert
 		errorLook = style.Of(style.Background(style.Palette.Danger), style.TextColor(style.Palette.AccentText))
 	}
 	Row().Style(style.Direction(style.Horizontal), style.Align(style.Center), style.Gap(12), style.Padding(8, 14), style.Radius(8), style.MaxWidth(480),
 		style.Background(style.Palette.Inverse), style.TextColor(style.Palette.InverseText),
-		style.Shadow(style.BoxShadow{Y: 4, Blur: 16, Color: style.RGBA(0, 0, 0, 0.2)}), errorLook).Role(RoleStatus).Label(t.Title).Children(func() {
+		style.Shadow(style.BoxShadow{Y: 4, Blur: 16, Color: style.RGBA(0, 0, 0, 0.2)}), errorLook).Role(role).Label(t.Title).Children(func() {
 		Column().Style(style.Grow(1), style.Gap(2)).Children(func() {
 			Text(t.Title).Style(style.FontWeight(style.Medium))
 			if t.Description != "" {
@@ -304,6 +345,12 @@ func (ts *toaster) row(t *toastEntry) {
 			})
 		}
 	})
+	if !t.announced {
+		t.announced = true
+		if role != RoleAlert {
+			ts.c.Announce(toastSay(t.Toast))
+		}
+	}
 }
 
 // add shows t, in place of the toast with its ID.
@@ -324,13 +371,6 @@ func (ts *toaster) add(t Toast) {
 	}
 	ts.list.Set(list)
 	ts.timers()
-	// Screen readers read it out, as ARIA's status role, after what they
-	// are reading.
-	say := t.Title
-	if t.Description != "" {
-		say += ". " + t.Description
-	}
-	ts.c.Announce(say)
 }
 
 // close closes a toast.

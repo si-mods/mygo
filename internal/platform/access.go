@@ -353,6 +353,10 @@ const (
 	// is neither AccessVertical nor AccessHorizontal runs across; other
 	// elements then have no orientation.
 	AccessHorizontal
+	// AccessPassThrough is set on an element that lets pointer hit-testing
+	// pass through it to elements underneath while keeping its children
+	// interactive.
+	AccessPassThrough
 )
 
 // AccessPopup is the kind of popup an element opens, as ARIA's

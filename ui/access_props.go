@@ -213,7 +213,20 @@ func stateBound[V BoolValue](el Element, state platform.AccessStates, v V) Eleme
 //
 //	ui.Button("Details").Expanded(open).OnClick(func() { open.Set(!open.Peek()) })
 func (el Element) Expanded[V BoolValue](v V) Element {
-	return stateBound(el, platform.AccessExpanded, v)
+	if id := el.node(); id != 0 {
+		bindBool(v, func(on bool) {
+			if el.node() != 0 {
+				el.prop(func(a *accessProps) {
+					a.set |= platform.AccessExpanded | platform.AccessExpandable
+					a.on = a.on&^platform.AccessExpanded | platform.AccessExpandable
+					if on {
+						a.on |= platform.AccessExpanded
+					}
+				})
+			}
+		})
+	}
+	return el
 }
 
 // Busy tells assistive technology that the element's content is about to

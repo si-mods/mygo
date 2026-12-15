@@ -5,6 +5,7 @@ package darwin
 import (
 	"slices"
 	"sync"
+	"sync/atomic"
 	"unicode/utf16"
 
 	"github.com/ebitengine/purego"
@@ -55,7 +56,11 @@ type accessElement struct {
 }
 
 var (
-	accessOnce     sync.Once
+	accessOnce sync.Once
+	// accessActive records that assistive technology has queried any surface
+	// in this process, so secondary windows enable accessibility on their
+	// first frame instead of returning an empty AX tree on first query.
+	accessActive   atomic.Bool
 	postAccessNote uintptr // NSAccessibilityPostNotification
 	// postAccessInfo is NSAccessibilityPostNotificationWithUserInfo.
 	postAccessInfo uintptr
@@ -564,6 +569,7 @@ func (el *accessElement) apply(n platform.AccessNode, fresh bool) (valueChanged 
 // accessRequested starts the content describing its frames, the first
 // time AppKit asks about the surface.
 func (s *surface) accessRequested() {
+	accessActive.Store(true)
 	if !s.accessOn {
 		s.accessOn = true
 		s.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
@@ -920,18 +926,42 @@ func (s *surface) destroyAccess() {
 	release(top)
 }
 
-// accessAt returns the innermost element at a point of the view.
+// accessAt returns the frontmost visible, non-pass-through element at a
+// point of the view.
 func (s *surface) accessAt(x, y float64) id {
-	found := id(0)
-	for _, n := range s.access.Nodes {
+	nodes := s.access.Nodes
+	for i := len(nodes) - 1; i >= 0; i-- {
+		n := &nodes[i]
+		if n.States&(platform.AccessOffscreen|platform.AccessPassThrough) != 0 {
+			continue
+		}
 		b := n.Bounds
-		if x >= b.X && y >= b.Y && x < b.X+b.W && y < b.Y+b.H {
-			if el := s.elements[n.ID]; el != nil {
-				found = el.obj // later nodes are deeper or above
+		if b.W <= 0 || b.H <= 0 || x < b.X || y < b.Y || x >= b.X+b.W || y >= b.Y+b.H {
+			continue
+		}
+		clipped := false
+		for p := n.Parent; p >= 0 && p < len(nodes); p = nodes[p].Parent {
+			pn := &nodes[p]
+			if pn.States&platform.AccessOffscreen != 0 {
+				clipped = true
+				break
+			}
+			if pn.Role == platform.RoleScroll {
+				pb := pn.Bounds
+				if x < pb.X || y < pb.Y || x >= pb.X+pb.W || y >= pb.Y+pb.H {
+					clipped = true
+					break
+				}
 			}
 		}
+		if clipped {
+			continue
+		}
+		if el := s.elements[n.ID]; el != nil {
+			return el.obj
+		}
 	}
-	return found
+	return 0
 }
 
 // screenRect converts a rectangle of the view to the screen.
@@ -1066,6 +1096,12 @@ func registerAccessClass() {
 			if el.node.Description != "" {
 				more = append(more, "AXHelp")
 			}
+			// Whether it is expanded: AppKit omits AXExpanded in the older
+			// API when setAccessibilityExpanded: is called with false on
+			// roles such as AXButton.
+			if expands(el.node) {
+				more = append(more, "AXExpanded")
+			}
 			for _, name := range more {
 				if a := nsString(name); !sendBool(names, "containsObject:", uintptr(a)) {
 					names = send(names, "arrayByAddingObject:", uintptr(a))
@@ -1133,6 +1169,10 @@ func registerAccessClass() {
 					return nsBool(el.node.States&platform.AccessBusy != 0)
 				case "AXEnabled":
 					return nsBool(el.node.States&platform.AccessDisabled == 0)
+				case "AXExpanded":
+					if expands(el.node) {
+						return nsBool(el.node.States&platform.AccessExpanded != 0)
+					}
 				// What describes it, as the newer API's accessibilityHelp:
 				// its error first while invalid, then its description, a
 				// line each.
