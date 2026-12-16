@@ -481,6 +481,77 @@ func (s *System) AppendGlyphs(dst []scene.Glyph, l *Layout, x, y, scale, dx, dy,
 	return dst, culls
 }
 
+// GlyphBatch resolves glyphs and baselines across a batch of glyphs under a
+// single System lock acquisition at a fixed scale, opacity and hint setting.
+type GlyphBatch struct {
+	s        *System
+	eng      engine
+	fast     *[256]glyphFastEntry
+	scale    float32
+	scaleKey uint32
+	subpixel bool
+	unhint   bool
+	useHint  bool
+}
+
+// BeginGlyphs acquires s.mu and resolves the batch's shared engine and
+// rasterization state. Call End when finished.
+func (s *System) BeginGlyphs(scale float32, opaque, hint bool) GlyphBatch {
+	s.mu.Lock()
+	eng := s.engine()
+	unhint := s.unhinted(hint)
+	if s.glyphFast == nil {
+		s.glyphFast = new([256]glyphFastEntry)
+	}
+	return GlyphBatch{
+		s:        s,
+		eng:      eng,
+		fast:     s.glyphFast,
+		scale:    scale,
+		scaleKey: uint32(scale*256 + 0.5),
+		subpixel: opaque && s.subpixel,
+		unhint:   unhint,
+		useHint:  !unhint,
+	}
+}
+
+// End releases the lock acquired by BeginGlyphs.
+func (b *GlyphBatch) End() {
+	b.s.mu.Unlock()
+}
+
+// Baseline returns where the system's text stack draws a baseline y device
+// pixels from the top: on a whole pixel.
+func (b *GlyphBatch) Baseline(y float32) float32 {
+	return b.eng.baseline(y)
+}
+
+// Glyph returns the rasterized glyph id of f whose pen is at pen device
+// pixels from the left, and the horizontal carry (0 or 1) to add to its Left.
+func (b *GlyphBatch) Glyph(f *Font, id uint32, pen float32, shade Shade, gray bool) (GlyphImage, float32) {
+	if f == nil {
+		return GlyphImage{}, 0
+	}
+	fshade := f.shadeFor(shade)
+	subpixel := b.subpixel && !gray
+	q, n, carry := b.s.placeScaled(f, b.scaleKey, b.scale, subpixel, pen)
+	key := glyphKey{
+		font:     f,
+		id:       id,
+		scale:    b.scaleKey,
+		subX:     uint8(q),
+		shade:    fshade,
+		subpixel: subpixel,
+		unhinted: b.unhint,
+	}
+	fe := &b.fast[fastGlyphSlot(f, id, uint8(q))]
+	if fe.entry != nil && fe.key == key {
+		fe.entry.used = b.s.frame
+		return fe.entry.GlyphImage, carry
+	}
+	return b.s.glyphMiss(fe, key, b.scale, q, n, b.useHint, nil), carry
+}
+
 // Origin returns where Glyph puts the origin of a glyph of f whose pen is
 // x device pixels from the left: at the position within a pixel the
 // system's text stack draws it at.

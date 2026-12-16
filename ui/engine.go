@@ -1903,6 +1903,29 @@ func (el Element) Repaint() {
 	}
 }
 
+// Shift translates the element's painted output by (dx, dy) DIPs relative to
+// its layout position without triggering layout or repainting the element.
+// It offsets painting only and does not move layout, hit-testing,
+// Bounds(), LocalToWindow(), or accessibility geometry.
+func (el Element) Shift(dx, dy float32) {
+	id := el.node()
+	if id == 0 {
+		return
+	}
+	e := el.c.e
+	n := e.n(id)
+	if !n.shifted && dx == 0 && dy == 0 {
+		return
+	}
+	xe := e.x(id)
+	if xe.shiftX == dx && xe.shiftY == dy {
+		return
+	}
+	xe.shiftX, xe.shiftY = dx, dy
+	n.shifted = dx != 0 || dy != 0
+	e.markShift(id)
+}
+
 // Bounds returns the element's box in the window, in DIPs, as last laid
 // out and as the poses of it and its ancestors show it: the bounds of
 // what it shows. LayoutBounds is the box the layout gave it.

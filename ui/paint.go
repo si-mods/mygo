@@ -355,6 +355,12 @@ func (p *Painter) node(id nodeID, ox, oy float32, prevBase, curBase [3]int32, pr
 		return
 	}
 	x, y := ox+n.x, oy+n.y
+	if n.shifted {
+		if xe := e.ext[id]; xe != nil {
+			x += xe.shiftX
+			y += xe.shiftY
+		}
+	}
 	if len(e.stickies) > 0 && e.isSticky(id) {
 		dx, dy := e.stickyShift(id)
 		x, y = x+dx, y+dy
@@ -399,16 +405,19 @@ func (p *Painter) node(id nodeID, ox, oy float32, prevBase, curBase [3]int32, pr
 		e.stats.Reused++
 		return
 	}
-	if p.reuse && prevOK && n.painted && clean && n.whole && p.copyMoved(n, prevBase, x-n.px, y-n.py) {
-		// Moved by whole device pixels, as the rows of a list or the
-		// lines of an editor scrolling: what it painted, translated.
-		n.opA, n.glA, n.stA = start[0]-curBase[0], start[1]-curBase[1], start[2]-curBase[2]
-		p.copiedHoles(start[0])
-		// What is inside it moved along: painted where it is now.
-		e.shiftPainted(id, x-n.px, y-n.py)
-		n.px, n.py = x, y
-		e.stats.Moved++
-		return
+	if p.reuse && prevOK && n.painted && clean && n.whole {
+		if adx, ady, ok := p.copyMoved(n, prevBase, x-n.px, y-n.py); ok {
+			// Moved by whole device pixels, as the rows of a list or the
+			// lines of an editor scrolling: what it painted, translated.
+			n.opA, n.glA, n.stA = start[0]-curBase[0], start[1]-curBase[1], start[2]-curBase[2]
+			p.copiedHoles(start[0])
+			// What is inside it moved along: painted where it is now.
+			e.shiftPainted(id, adx, ady)
+			n.px += adx
+			n.py += ady
+			e.stats.Moved++
+			return
+		}
 	}
 	culls, clip := p.culls, p.clip
 	fleeting, spilled := e.text.TransientUses(), e.spilled()
@@ -480,36 +489,42 @@ func (p *Painter) flowVisible(fi *flowIndex, ox, oy float32) (int, int) {
 }
 
 // copyMoved appends what n painted in the last scene translated by (dx,
-// dy) DIPs, and reports whether it could: only by whole device pixels,
-// where painting anew would paint the same pixels, and for what moves by
-// translating its rectangles and glyphs alone.
-func (p *Painter) copyMoved(n *node, prevBase [3]int32, dx, dy float32) bool {
+// dy) DIPs, and reports the actual DIP shift applied and whether it could:
+// only by whole device pixels, where painting anew would paint the same
+// pixels, and for what moves by translating its rectangles and glyphs alone.
+func (p *Painter) copyMoved(n *node, prevBase [3]int32, dx, dy float32) (adx, ady float32, ok bool) {
 	if p.xf.Set {
-		return false
+		return 0, 0, false
 	}
 	px, py := dx*p.scale, dy*p.scale
-	if px != round(px) || py != round(py) || px == 0 && py == 0 {
-		return false
+	rx, ry := round(px), round(py)
+	mag := max(math.Abs(float64(n.px)), math.Abs(float64(n.py)), math.Abs(float64(n.px+dx)), math.Abs(float64(n.py+dy))) * float64(p.scale)
+	tol := min(1e-3, max(1e-5, 1e-6*mag))
+	if !(math.Abs(float64(px-rx)) <= tol) || !(math.Abs(float64(py-ry)) <= tol) || rx == 0 && ry == 0 {
+		return 0, 0, false
 	}
+	px, py = rx, ry
 	op0, gl0 := prevBase[0]+n.opA, prevBase[1]+n.glA
 	ops := p.prev.Ops[op0 : op0+n.opN]
 	for i := range ops {
 		op := &ops[i]
 		if op.Transform.Set || op.Paint != scene.PaintSolid || op.Kind == scene.OpEffect || op.Kind == scene.OpHole {
-			return false
+			return 0, 0, false
 		}
 	}
 	for _, g := range p.prev.Glyphs[gl0 : gl0+n.glN] {
 		if g.Transform.Set {
-			return false
+			return 0, 0, false
 		}
 	}
 	base, gbase := len(p.s.Ops), len(p.s.Glyphs)
 	p.copy(n, prevBase)
 	for i := base; i < len(p.s.Ops); i++ {
 		op := &p.s.Ops[i]
-		op.Rect.X += px
-		op.Rect.Y += py
+		if op.Kind != scene.OpGlyphs && op.Kind != scene.OpPopClip {
+			op.Rect.X += px
+			op.Rect.Y += py
+		}
 		if op.Kind == scene.OpShadow {
 			op.Cast.X += px
 			op.Cast.Y += py
@@ -520,7 +535,7 @@ func (p *Painter) copyMoved(n *node, prevBase [3]int32, dx, dy float32) bool {
 		g.X += px
 		g.Y += py
 	}
-	return true
+	return rx / p.scale, ry / p.scale, true
 }
 
 // shiftPainted moves where what is inside id painted by (dx, dy) DIPs,
@@ -872,14 +887,21 @@ func (p *Painter) child(c nodeID, ox, oy float32, clips bool, childPrev, start [
 	e := p.e
 	cn := e.n(c)
 	if clips && cn.kind != kindGroup && !e.isSticky(c) {
-		r := Rect{ox + cn.x, oy + cn.y, cn.w, cn.h}
+		cx, cy := ox+cn.x, oy+cn.y
+		if cn.shifted {
+			if xe := e.ext[c]; xe != nil {
+				cx += xe.shiftX
+				cy += xe.shiftY
+			}
+		}
+		r := Rect{cx, cy, cn.w, cn.h}
 		if st := e.paintStyle(c); st.Shadow.Color.IsSet() || st.Shadows != nil || st.Blur > 0 {
 			m := e.reach(c, false) + 3*max(st.Blur, 0)
 			r = Rect{r.X - m, r.Y - m, r.W + 2*m, r.H + 2*m}
 		}
 		// What reaches out of its box, as a row of a list no higher than
 		// 0 showing what it holds, may show though its box does not.
-		if p.clip.Intersect(r).Empty() && (cn.flags&(flagOverflows|flagPosed|flagMoving) == 0 || p.inkOutOfView(c, ox+cn.x, oy+cn.y)) {
+		if p.clip.Intersect(r).Empty() && (cn.flags&(flagOverflows|flagPosed|flagMoving) == 0 || p.inkOutOfView(c, cx, cy)) {
 			// Out of view: it paints when it comes into it.
 			cn.painted = false
 			p.culls++

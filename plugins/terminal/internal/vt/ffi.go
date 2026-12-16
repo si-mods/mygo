@@ -26,6 +26,17 @@ func callv(fn uintptr, args []uintptr) uintptr {
 	return call(fn, args...)
 }
 
+// call3v calls fn with three arguments placed into buf, which the caller
+// owns on the heap, avoiding the variadic slice allocation of call while
+// keeping any Go pointer converted to uintptr alive and on the heap for
+// the duration of the call.
+//
+//go:uintptrescapes
+func call3v(fn uintptr, buf *[3]uintptr, a0, a1, a2 uintptr) uintptr {
+	buf[0], buf[1], buf[2] = a0, a1, a2
+	return callv(fn, buf[:])
+}
+
 func registerFunc(fptr any, addr uintptr) { purego.RegisterFunc(fptr, addr) }
 
 func newCallback(fn any) uintptr { return purego.NewCallback(fn) }

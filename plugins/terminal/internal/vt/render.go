@@ -28,13 +28,21 @@ type RenderState struct {
 	// pointers it holds name fields of this state, which outlives the
 	// call. One caller's at a time, as cell is: the paint holds the
 	// update, and the mirrors own their state.
-	bit    bool   // a row's one-bit answers: dirty, wrapped
-	handle uint64 // the row's handle, its parts are asked of
-	prompt RowPrompt
-	id     RowID
-	sel    rowSelection
-	view   cellsView
-	args   [3]uintptr
+	dirty       Dirty
+	cols        uint16
+	rowsU16     uint16
+	bit         bool   // a row's one-bit answers: dirty, wrapped
+	handle      uint64 // the row's handle, its parts are asked of
+	prompt      RowPrompt
+	id          RowID
+	sel         rowSelection
+	view        cellsView
+	colors      renderColors
+	cursor      renderCursor
+	graphemeLen uint32
+	graphemeBuf codepointBuffer
+	graphemeCPS []uint32
+	args        [3]uintptr
 }
 
 // Render state data (GhosttyRenderStateData and its row and cell kinds).
@@ -92,11 +100,15 @@ func (r *RenderState) Free() {
 // BeginUpdate copies the terminal's state, the only step that needs the
 // terminal; EndUpdate finishes the update without it.
 func (r *RenderState) BeginUpdate(t *Terminal) error {
-	return result(call(fnRenderStateBeginUpdate, r.h, t.h))
+	r.args[0], r.args[1] = r.h, t.h
+	return result(callv(fnRenderStateBeginUpdate, r.args[:2]))
 }
 
 // EndUpdate finishes the update BeginUpdate started.
-func (r *RenderState) EndUpdate() { call(fnRenderStateEndUpdate, r.h) }
+func (r *RenderState) EndUpdate() {
+	r.args[0] = r.h
+	callv(fnRenderStateEndUpdate, r.args[:1])
+}
 
 // Update updates the render state from the terminal in one step.
 func (r *RenderState) Update(t *Terminal) error {
@@ -108,10 +120,14 @@ func (r *RenderState) Update(t *Terminal) error {
 }
 
 // Clean marks everything drawn.
-func (r *RenderState) Clean() { call(fnRenderStateClean, r.h) }
+func (r *RenderState) Clean() {
+	r.args[0] = r.h
+	callv(fnRenderStateClean, r.args[:1])
+}
 
 func (r *RenderState) get(data int, out unsafe.Pointer) error {
-	return result(call(fnRenderStateGet, r.h, uintptr(data), uintptr(out)))
+	r.args[0], r.args[1], r.args[2] = r.h, uintptr(data), uintptr(out)
+	return result(callv(fnRenderStateGet, r.args[:3]))
 }
 
 // Dirty is how much of a frame changed.
@@ -125,17 +141,17 @@ const (
 
 // Dirty reports how much changed since the last Clean.
 func (r *RenderState) Dirty() Dirty {
-	var d Dirty
-	r.get(rsDataDirty, unsafe.Pointer(&d))
-	return d
+	r.dirty = 0
+	r.get(rsDataDirty, unsafe.Pointer(&r.dirty))
+	return r.dirty
 }
 
 // Size returns the size of the viewport in cells.
 func (r *RenderState) Size() (cols, rows int) {
-	var c, rr uint16
-	r.get(rsDataCols, unsafe.Pointer(&c))
-	r.get(rsDataRows, unsafe.Pointer(&rr))
-	return int(c), int(rr)
+	r.cols, r.rowsU16 = 0, 0
+	r.get(rsDataCols, unsafe.Pointer(&r.cols))
+	r.get(rsDataRows, unsafe.Pointer(&r.rowsU16))
+	return int(r.cols), int(r.rowsU16)
 }
 
 // Colors are the colors of a frame: those programs set, else the defaults.
@@ -150,8 +166,9 @@ type Colors struct {
 
 // Colors returns the colors of the frame.
 func (r *RenderState) Colors() Colors {
-	c := renderColors{size: unsafe.Sizeof(renderColors{})}
-	r.get(rsDataColors, unsafe.Pointer(&c))
+	r.colors = renderColors{size: unsafe.Sizeof(renderColors{})}
+	r.get(rsDataColors, unsafe.Pointer(&r.colors))
+	c := &r.colors
 	return Colors{Background: c.background, Foreground: c.foreground, Cursor: c.cursor, HasCursor: c.cursorHasValue, Palette: c.palette}
 }
 
@@ -170,8 +187,9 @@ type Cursor struct {
 
 // Cursor returns the cursor of the frame.
 func (r *RenderState) Cursor() Cursor {
-	c := renderCursor{size: unsafe.Sizeof(renderCursor{})}
-	r.get(rsDataCursor, unsafe.Pointer(&c))
+	r.cursor = renderCursor{size: unsafe.Sizeof(renderCursor{})}
+	r.get(rsDataCursor, unsafe.Pointer(&r.cursor))
+	c := &r.cursor
 	return Cursor{
 		InView: c.viewportHasValue, X: int(c.viewportX), Y: int(c.viewportY), WideTail: c.wideTail,
 		Visible: c.visible, Blinking: c.blinking, Password: c.passwordInput, Style: CursorStyle(c.visualStyle),
@@ -274,13 +292,25 @@ type Cell struct {
 	Palette       bool
 }
 
-// RowCells returns the cells of the row, valid until the next update.
-func (r *RenderState) RowCells() []Cell {
+// RowCellsRaw returns the packed GhosttyCell values of the row, valid
+// until the next update, without unpacking them or fetching the row's
+// style and grapheme lookup handle.
+func (r *RenderState) RowCellsRaw() []uint64 {
 	r.view = cellsView{}
 	if !r.rowGet(rowDataCellsRaw, unsafe.Pointer(&r.view)) || r.view.ptr == 0 {
 		return nil
 	}
-	raw := unsafe.Slice((*uint64)(mem(r.view.ptr)), r.view.len)
+	return unsafe.Slice((*uint64)(mem(r.view.ptr)), r.view.len)
+}
+
+// PrepareRowCells prepares the current row for CellStyle and CellGraphemes.
+func (r *RenderState) PrepareRowCells() {
+	r.rowGet(rowDataCells, unsafe.Pointer(&r.cells))
+}
+
+// UnpackRowCells unpacks packed GhosttyCell values into a reusable slice,
+// valid until the next UnpackRowCells or RowCells call.
+func (r *RenderState) UnpackRowCells(raw []uint64) []Cell {
 	r.raw = r.raw[:0]
 	for _, c := range raw {
 		var out Cell
@@ -300,9 +330,45 @@ func (r *RenderState) RowCells() []Cell {
 		out.Hyperlink = cell.hyperlink.of(c) != 0
 		r.raw = append(r.raw, out)
 	}
-	// The cells of the row for the style and grapheme lookups.
-	r.rowGet(rowDataCells, unsafe.Pointer(&r.cells))
 	return r.raw
+}
+
+// RawCellEmpty reports whether a packed GhosttyCell unpacks to Cell{}.
+func RawCellEmpty(c uint64) bool { return c&cell.emptyMask == 0 }
+
+// RawCellStyleID returns the style ID of a packed GhosttyCell.
+func RawCellStyleID(c uint64) uint16 { return uint16(cell.styleID.of(c)) }
+
+// RawCellIsGrapheme reports whether a packed GhosttyCell is the start of a
+// grapheme cluster.
+func RawCellIsGrapheme(c uint64) bool { return cell.tag.of(c) == 1 }
+
+// RawCellKeyBits returns the packed bits that distinguish a cell's visible
+// content and background (excluding style ID, hyperlink, and unused union
+// padding bits).
+func RawCellKeyBits(c uint64) uint64 {
+	switch cell.tag.of(c) {
+	case 0, 1:
+		return c & cell.cpKeyMask
+	case 2:
+		return c & cell.palKeyMask
+	case 3:
+		return c & cell.rgbKeyMask
+	default:
+		return c & cell.cpKeyMask
+	}
+}
+
+// RowCells returns the cells of the row, valid until the next update.
+func (r *RenderState) RowCells() []Cell {
+	raw := r.RowCellsRaw()
+	if raw == nil {
+		return nil
+	}
+	cells := r.UnpackRowCells(raw)
+	// The cells of the row for the style and grapheme lookups.
+	r.PrepareRowCells()
+	return cells
 }
 
 // Color is the color of a style: none (the default), an index of the
@@ -377,7 +443,8 @@ func (s Style) SGR() string {
 	return "\x1b[" + strings.Join(p, ";") + "m"
 }
 
-// CellStyle returns the style of cell x of the row RowCells read.
+// CellStyle returns the style of cell x of the row RowCells or
+// PrepareRowCells prepared.
 func (r *RenderState) CellStyle(x int) Style {
 	// The style the read goes into is the state's own, not one of the
 	// call's: what a frame paints reads a cell's style once for every
@@ -388,8 +455,10 @@ func (r *RenderState) CellStyle(x int) Style {
 	// of its own. The bound style is flags, with no size field.
 	s := &r.cell
 	*s = style{}
-	if ok(call(fnRowCellsSelect, r.cells, uintptr(x))) {
-		call(fnRowCellsGet, r.cells, cellDataStyle, uintptr(unsafe.Pointer(s)))
+	r.args[0], r.args[1] = r.cells, uintptr(x)
+	if ok(callv(fnRowCellsSelect, r.args[:2])) {
+		r.args[0], r.args[1], r.args[2] = r.cells, cellDataStyle, uintptr(unsafe.Pointer(s))
+		callv(fnRowCellsGet, r.args[:3])
 	}
 	f := s.flags
 	return Style{
@@ -400,25 +469,33 @@ func (r *RenderState) CellStyle(x int) Style {
 	}
 }
 
-// CellGraphemes appends the codepoints of cell x of the row RowCells read
-// to buf.
+// CellGraphemes appends the codepoints of cell x of the row RowCells or
+// PrepareRowCells prepared to buf.
 func (r *RenderState) CellGraphemes(x int, buf []rune) []rune {
-	if !ok(call(fnRowCellsSelect, r.cells, uintptr(x))) {
+	r.args[0], r.args[1] = r.cells, uintptr(x)
+	if !ok(callv(fnRowCellsSelect, r.args[:2])) {
 		return buf
 	}
-	var n uint32
-	call(fnRowCellsGet, r.cells, cellDataGraphemesLen, uintptr(unsafe.Pointer(&n)))
+	r.graphemeLen = 0
+	r.args[0], r.args[1], r.args[2] = r.cells, cellDataGraphemesLen, uintptr(unsafe.Pointer(&r.graphemeLen))
+	callv(fnRowCellsGet, r.args[:3])
+	n := int(r.graphemeLen)
 	if n == 0 {
 		return buf
 	}
-	cps := make([]uint32, n)
-	// The buffer holds the address of cps, which the call does not see.
+	if cap(r.graphemeCPS) < n {
+		r.graphemeCPS = make([]uint32, n)
+	} else {
+		r.graphemeCPS = r.graphemeCPS[:n]
+	}
+	// The buffer holds the address of graphemeCPS, which the call does not see.
 	var pin runtime.Pinner
 	defer pin.Unpin()
-	pin.Pin(&cps[0])
-	b := codepointBuffer{ptr: uintptr(unsafe.Pointer(&cps[0])), cap: uintptr(n)}
-	call(fnRowCellsGet, r.cells, cellDataGraphemesBuf, uintptr(unsafe.Pointer(&b)))
-	for _, c := range cps[:min(b.len, uintptr(n))] {
+	pin.Pin(&r.graphemeCPS[0])
+	r.graphemeBuf = codepointBuffer{ptr: uintptr(unsafe.Pointer(&r.graphemeCPS[0])), cap: uintptr(n)}
+	r.args[0], r.args[1], r.args[2] = r.cells, cellDataGraphemesBuf, uintptr(unsafe.Pointer(&r.graphemeBuf))
+	callv(fnRowCellsGet, r.args[:3])
+	for _, c := range r.graphemeCPS[:min(r.graphemeBuf.len, uintptr(n))] {
 		buf = append(buf, rune(c))
 	}
 	return buf

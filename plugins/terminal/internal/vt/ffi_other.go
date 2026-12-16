@@ -15,6 +15,10 @@ func call(uintptr, ...uintptr) uintptr { panic("vt: libghostty-vt is not support
 
 func callv(uintptr, []uintptr) uintptr { panic("vt: libghostty-vt is not supported on this platform") }
 
+func call3v(uintptr, *[3]uintptr, uintptr, uintptr, uintptr) uintptr {
+	panic("vt: libghostty-vt is not supported on this platform")
+}
+
 func registerFunc(any, uintptr) {}
 
 func newCallback(any) uintptr { return 0 }
