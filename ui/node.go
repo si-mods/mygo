@@ -107,6 +107,8 @@ type node struct {
 	// style's (Element.Pose, live.go): it paints what its motion state
 	// shows (paintStyle).
 	live bool
+	// shifted says the node has a paint-only offset in nodeExt (Element.Shift).
+	shifted bool
 }
 
 // dirtyKidMany marks a node with more than one child needing layout.
@@ -193,6 +195,9 @@ type nodeExt struct {
 	menuPress func(target nodeID)
 	draw      func(p *Painter, r Rect)
 	drawOver  func(p *Painter, r Rect)
+	// shiftX and shiftY are paint-only offsets applied when painting id
+	// (Element.Shift).
+	shiftX, shiftY float32
 	// scroll is the offset of a scroll container, content the size of what
 	// it scrolls.
 	scrollX, scrollY   float32
@@ -887,6 +892,33 @@ func (e *engine) mark(id nodeID, bits uint32) {
 		}
 		pn.dirty |= up
 		child = p
+	}
+	e.wake()
+}
+
+// markShift marks id's parent and ancestors with dirtyPaint<<16 so the next
+// frame revisits id at its updated paint offset without marking id itself for
+// layout or repaint.
+func (e *engine) markShift(id nodeID) {
+	n := e.n(id)
+	if n.parent == 0 {
+		e.mark(id, dirtyPaint)
+		return
+	}
+	if e.hasFlow {
+		e.invalidateFlow(n.parent)
+	}
+	if e.painting {
+		p := n.parent
+		e.paintMarks = append(e.paintMarks, paintMark{p, e.n(p).gen, dirtyPaint})
+	}
+	const up = dirtyPaint << 16
+	for p := n.parent; p != 0; p = e.nodes[p].parent {
+		pn := &e.nodes[p]
+		if pn.dirty&up == up && pn.kind != kindGroup && pn.laid && !pn.deferred {
+			break
+		}
+		pn.dirty |= up
 	}
 	e.wake()
 }

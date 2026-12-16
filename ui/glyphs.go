@@ -3,6 +3,7 @@ package ui
 import (
 	"math"
 	"runtime"
+	"slices"
 
 	"github.com/egoist/mygo/internal/scene"
 	"github.com/egoist/mygo/internal/text"
@@ -110,10 +111,14 @@ func (p *Painter) Glyphs(glyphs []Glyph, x, y float32, c style.Color) {
 	s := gs.scale
 	shade := text.ShadeOf(c.R, c.G, c.B)
 	gc := sceneColor(c.Alpha(p.opacity))
-	baseline := sys.Baseline(y*s + gs.dy)
 	start := int32(len(p.s.Glyphs))
 	left, right := p.clip.X*s, (p.clip.X+p.clip.W)*s
-	for _, g := range glyphs {
+	p.s.Glyphs = slices.Grow(p.s.Glyphs, len(glyphs))
+	b := sys.BeginGlyphs(s, p.lcd(), gs.hint())
+	defer b.End()
+	baseline := b.Baseline(y*s + gs.dy)
+	for i := range glyphs {
+		g := &glyphs[i]
 		if g.font == nil {
 			continue
 		}
@@ -127,17 +132,17 @@ func (p *Painter) Glyphs(glyphs []Glyph, x, y float32, c style.Color) {
 		} else if g.flat {
 			sh = text.Flat
 		}
-		gi := sys.Glyph(g.font, g.id, s, pen, sh, p.lcd() && !g.gray, gs.hint())
+		gi, carry := b.Glyph(g.font, g.id, pen, sh, g.gray)
 		if !gi.OK {
 			continue
 		}
 		gb := baseline
 		if g.y != 0 {
-			gb = sys.Baseline((y+g.y)*s + gs.dy)
+			gb = b.Baseline((y+g.y)*s + gs.dy)
 		}
 		thin := gi.Thin || (runtime.GOOS == "windows" && g.thick && !gi.Colored)
 		p.s.Glyphs = append(p.s.Glyphs, scene.Glyph{
-			X: float32(math.Floor(float64(pen))) + gi.Left, Y: gb + gi.Top, W: float32(gi.W), H: float32(gi.H),
+			X: float32(math.Floor(float64(pen))) + gi.Left + carry, Y: gb + gi.Top, W: float32(gi.W), H: float32(gi.H),
 			U: gi.X, V: gi.Y, UW: gi.W, VH: gi.H,
 			Color: gc, Colored: gi.Colored, Subpixel: gi.Subpixel, Thin: thin,
 		})

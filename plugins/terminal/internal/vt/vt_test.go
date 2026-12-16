@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -974,5 +975,436 @@ func TestDedentSelection(t *testing.T) {
 		if got := dedentSelection(tc.text, tc.startCol); got != tc.want {
 			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
 		}
+	}
+}
+
+func writeRichCells(term *Terminal) {
+	// Row 0: plain text + trailing empty cells.
+	term.Write([]byte("hi\r\n"))
+	// Row 1: styled text, bold 'a', plain 'a', hyperlinked 'a'.
+	term.Write([]byte("a\x1b[1;38;5;196;48;2;1;2;3ma\x1b[0m\x1b]8;;https://example.com\x07a\x1b]8;;\x07\r\n"))
+	// Row 2: palette background-only cells (tag 2, non-zero and index 0).
+	term.Write([]byte("\x1b[48;5;42m\x1b[4X\x1b[4C\x1b[48;5;0m\x1b[3X\x1b[0m\r\n"))
+	// Row 3: RGB background-only cells (tag 3, non-zero and 0,0,0).
+	term.Write([]byte("\x1b[48;2;10;20;30m\x1b[4X\x1b[4C\x1b[48;2;0;0;0m\x1b[3X\x1b[0m\r\n"))
+	// Row 4: wide char, grapheme clusters (plain and styled), plain 'e', grapheme e+acute.
+	term.Write([]byte("\x1b[?2027h世👍🏽\x1b[31m👍🏽\x1b[0me\u0065\u0301\r\n"))
+	// Row 5-6: wide char at end of 12-col row produces SpacerHead on col 11.
+	term.Write([]byte("12345678901世"))
+}
+
+func TestRowCellsRawAndUnpack(t *testing.T) {
+	loadLib(t)
+	term, err := NewTerminal(12, 8, Effects{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Free()
+	writeRichCells(term)
+
+	r, err := NewRenderState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Free()
+	if err := r.Update(term); err != nil {
+		t.Fatal(err)
+	}
+
+	var sawStyle, sawGrapheme, sawHyperlink, sawWide, sawSpacerTail, sawSpacerHead, sawPaletteBG, sawRGBBG, sawEmpty bool
+	r.Rows()
+	for y := 0; r.NextRow(); y++ {
+		raw := slices.Clone(r.RowCellsRaw())
+		unpacked := slices.Clone(r.UnpackRowCells(raw))
+		r.PrepareRowCells()
+
+		prepStyles := make([]Style, len(unpacked))
+		prepGraphemes := make([]string, len(unpacked))
+		for x, c := range unpacked {
+			if c.Style != 0 {
+				prepStyles[x] = r.CellStyle(x)
+			}
+			if c.Grapheme {
+				prepGraphemes[x] = string(r.CellGraphemes(x, nil))
+			}
+		}
+
+		want := r.RowCells()
+		if !slices.Equal(unpacked, want) {
+			t.Fatalf("row %d: UnpackRowCells(RowCellsRaw()) != RowCells()\ngot:  %+v\nwant: %+v", y, unpacked, want)
+		}
+		for x, c := range unpacked {
+			if c.Style != 0 && r.CellStyle(x) != prepStyles[x] {
+				t.Fatalf("row %d col %d: PrepareRowCells style mismatch", y, x)
+			}
+			if c.Grapheme && string(r.CellGraphemes(x, nil)) != prepGraphemes[x] {
+				t.Fatalf("row %d col %d: PrepareRowCells graphemes mismatch", y, x)
+			}
+			if c == (Cell{}) {
+				sawEmpty = true
+			}
+			if c.Style != 0 {
+				sawStyle = true
+			}
+			if c.Grapheme {
+				sawGrapheme = true
+			}
+			if c.Hyperlink {
+				sawHyperlink = true
+			}
+			switch c.Wide {
+			case WideChar:
+				sawWide = true
+			case SpacerTail:
+				sawSpacerTail = true
+			case SpacerHead:
+				sawSpacerHead = true
+			}
+			if c.HasBackground && c.Palette {
+				sawPaletteBG = true
+			}
+			if c.HasBackground && !c.Palette {
+				sawRGBBG = true
+			}
+		}
+	}
+	for name, ok := range map[string]bool{
+		"style": sawStyle, "grapheme": sawGrapheme, "hyperlink": sawHyperlink,
+		"wide": sawWide, "spacerTail": sawSpacerTail, "spacerHead": sawSpacerHead,
+		"paletteBG": sawPaletteBG, "rgbBG": sawRGBBG, "empty": sawEmpty,
+	} {
+		if !ok {
+			t.Errorf("test input did not produce %s cell", name)
+		}
+	}
+}
+
+func TestRawCellHelpers(t *testing.T) {
+	loadLib(t)
+	term, err := NewTerminal(12, 8, Effects{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Free()
+	writeRichCells(term)
+
+	r, err := NewRenderState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Free()
+	if err := r.Update(term); err != nil {
+		t.Fatal(err)
+	}
+
+	type sample struct {
+		raw uint64
+		c   Cell
+	}
+	type contentKey struct {
+		cp         rune
+		grapheme   bool
+		wide       Wide
+		hasBG, pal bool
+		bg         RGB
+	}
+	keyOf := func(c Cell) contentKey {
+		return contentKey{c.Codepoint, c.Grapheme, c.Wide, c.HasBackground, c.Palette, c.Background}
+	}
+
+	var samples []sample
+	var seenTags [4]bool
+	var emptyRaw, plainARaw, boldARaw, linkARaw, plainERaw, graphemeERaw, pal0Raw, rgb0Raw uint64
+	var foundEmpty, foundPlainA, foundBoldA, foundLinkA, foundPlainE, foundGraphemeE, foundPal0, foundRGB0 bool
+
+	r.Rows()
+	for y := 0; r.NextRow(); y++ {
+		raw := slices.Clone(r.RowCellsRaw())
+		unpacked := r.UnpackRowCells(raw)
+		for x, rawCell := range raw {
+			c := unpacked[x]
+			tag := cell.tag.of(rawCell)
+			if tag < 4 {
+				seenTags[tag] = true
+			}
+			if got, want := RawCellEmpty(rawCell), c == (Cell{}); got != want {
+				t.Errorf("row %d col %d: RawCellEmpty = %v, want %v (cell %+v)", y, x, got, want, c)
+			}
+			if got, want := RawCellStyleID(rawCell), c.Style; got != want {
+				t.Errorf("row %d col %d: RawCellStyleID = %d, want %d", y, x, got, want)
+			}
+			if got, want := RawCellIsGrapheme(rawCell), c.Grapheme; got != want {
+				t.Errorf("row %d col %d: RawCellIsGrapheme = %v, want %v", y, x, got, want)
+			}
+			// Flipping styleID or hyperlink must not change RawCellKeyBits,
+			// and makes RawCellEmpty false.
+			withMeta := rawCell | cell.styleID.mask() | cell.hyperlink.mask()
+			if RawCellKeyBits(withMeta) != RawCellKeyBits(rawCell) {
+				t.Errorf("row %d col %d: RawCellKeyBits changed with style/hyperlink bits", y, x)
+			}
+			if RawCellEmpty(withMeta) {
+				t.Errorf("row %d col %d: RawCellEmpty true with style/hyperlink bits", y, x)
+			}
+
+			samples = append(samples, sample{rawCell, c})
+			if c == (Cell{}) && !foundEmpty {
+				emptyRaw, foundEmpty = rawCell, true
+			}
+			if y == 1 && x == 0 {
+				plainARaw, foundPlainA = rawCell, true
+			}
+			if y == 1 && x == 1 {
+				boldARaw, foundBoldA = rawCell, true
+			}
+			if y == 1 && x == 2 {
+				linkARaw, foundLinkA = rawCell, true
+			}
+			if y == 2 && x == 4 {
+				if !c.HasBackground || !c.Palette || c.Background.R != 0 {
+					t.Fatalf("row 2 col 4 = %+v, want palette index 0 background", c)
+				}
+				pal0Raw, foundPal0 = rawCell, true
+			}
+			if y == 3 && x == 4 {
+				if !c.HasBackground || c.Palette || c.Background != (RGB{}) {
+					t.Fatalf("row 3 col 4 = %+v, want RGB(0,0,0) background", c)
+				}
+				rgb0Raw, foundRGB0 = rawCell, true
+			}
+			if y == 4 && x == 6 {
+				plainERaw, foundPlainE = rawCell, true
+			}
+			if y == 4 && x == 7 {
+				graphemeERaw, foundGraphemeE = rawCell, true
+			}
+		}
+	}
+
+	for tag, seen := range seenTags {
+		if !seen {
+			t.Errorf("did not observe cell tag %d", tag)
+		}
+	}
+	if !foundEmpty || !foundPlainA || !foundBoldA || !foundLinkA || !foundPal0 || !foundRGB0 || !foundPlainE || !foundGraphemeE {
+		t.Fatalf("missing expected cells: empty=%v plainA=%v boldA=%v linkA=%v pal0=%v rgb0=%v plainE=%v graphemeE=%v",
+			foundEmpty, foundPlainA, foundBoldA, foundLinkA, foundPal0, foundRGB0, foundPlainE, foundGraphemeE)
+	}
+
+	// Unused union padding bits on a tag-0 empty cell must be ignored by RawCellEmpty and RawCellKeyBits.
+	unionPadBits := (cell.r.mask() | cell.g.mask() | cell.b.mask()) &^ cell.emptyMask
+	if unionPadBits != 0 {
+		paddedEmpty := emptyRaw | unionPadBits
+		if !RawCellEmpty(paddedEmpty) {
+			t.Errorf("RawCellEmpty false when unused union padding bits set: %#x", paddedEmpty)
+		}
+		if RawCellKeyBits(paddedEmpty) != RawCellKeyBits(emptyRaw) {
+			t.Errorf("RawCellKeyBits changed when unused union padding bits set")
+		}
+	}
+
+	// Same 'a' with different style/hyperlink shares RawCellKeyBits.
+	if RawCellKeyBits(plainARaw) != RawCellKeyBits(boldARaw) || RawCellKeyBits(plainARaw) != RawCellKeyBits(linkARaw) {
+		t.Errorf("RawCellKeyBits differs for same char with different style/hyperlink: plain=%#x bold=%#x link=%#x",
+			RawCellKeyBits(plainARaw), RawCellKeyBits(boldARaw), RawCellKeyBits(linkARaw))
+	}
+	// Tag-0 empty, tag-2 palette index 0, tag-3 RGB (0,0,0) all have distinct keys.
+	if RawCellKeyBits(emptyRaw) == RawCellKeyBits(pal0Raw) || RawCellKeyBits(emptyRaw) == RawCellKeyBits(rgb0Raw) || RawCellKeyBits(pal0Raw) == RawCellKeyBits(rgb0Raw) {
+		t.Errorf("RawCellKeyBits collided across zero-valued tags: empty=%#x pal0=%#x rgb0=%#x",
+			RawCellKeyBits(emptyRaw), RawCellKeyBits(pal0Raw), RawCellKeyBits(rgb0Raw))
+	}
+	// Plain 'e' (tag 0) vs grapheme 'e'+acute (tag 1) have distinct keys.
+	if RawCellKeyBits(plainERaw) == RawCellKeyBits(graphemeERaw) {
+		t.Errorf("RawCellKeyBits collided between tag 0 and tag 1 for 'e'")
+	}
+
+	for i, a := range samples {
+		for j, b := range samples {
+			sameBits := RawCellKeyBits(a.raw) == RawCellKeyBits(b.raw)
+			sameContent := keyOf(a.c) == keyOf(b.c)
+			if sameBits != sameContent {
+				t.Fatalf("sample %d vs %d: RawCellKeyBits equal=%v, unpacked content equal=%v (%+v vs %+v)",
+					i, j, sameBits, sameContent, a.c, b.c)
+			}
+		}
+	}
+}
+
+func TestZeroAllocHotPath(t *testing.T) {
+	loadLib(t)
+
+	// Verify Terminal.Write stays safe when given a stack-allocated slice and
+	// a callback triggers stack growth.
+	var echoed []byte
+	stackTerm, err := NewTerminal(20, 4, Effects{
+		WritePTY: func(p []byte) {
+			var grow func(int) int
+			grow = func(n int) int {
+				var pad [1024]byte
+				pad[0] = byte(n)
+				if n <= 0 {
+					return int(pad[0])
+				}
+				return int(pad[0]) + grow(n-1)
+			}
+			_ = grow(16)
+			echoed = append(echoed, p...)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stackTerm.Free()
+	func() {
+		var stackBuf [16]byte
+		copy(stackBuf[:], "ok\x1b[6n")
+		stackTerm.Write(stackBuf[:6])
+	}()
+	if string(echoed) != "\x1b[1;3R" || stackTerm.Text() != "ok" {
+		t.Fatalf("stack Write failed: echoed=%q text=%q", echoed, stackTerm.Text())
+	}
+
+	term, err := NewTerminal(40, 10, Effects{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Free()
+	writePayload := []byte("\x1b[?2027h\x1b[1;32mhello\x1b[0m 👍🏽 world\r\n")
+	term.Write(writePayload)
+
+	r, err := NewRenderState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Free()
+	if err := r.Update(term); err != nil {
+		t.Fatal(err)
+	}
+	// Warm up reusable buffers in r and grapheme runes slice.
+	graphemes := make([]rune, 0, 16)
+	r.Rows()
+	for r.NextRow() {
+		raw := r.RowCellsRaw()
+		r.UnpackRowCells(raw)
+		r.PrepareRowCells()
+		for x, rawCell := range raw {
+			if RawCellStyleID(rawCell) != 0 {
+				_ = r.CellStyle(x)
+			}
+			if RawCellIsGrapheme(rawCell) {
+				graphemes = r.CellGraphemes(x, graphemes[:0])
+			}
+		}
+	}
+
+	checkZero := func(name string, fn func()) {
+		t.Helper()
+		if n := testing.AllocsPerRun(100, fn); n != 0 && !raceEnabled {
+			t.Errorf("%s allocated %v times per run, want 0", name, n)
+		}
+	}
+
+	checkZero("Terminal.Write", func() {
+		term.Write(writePayload)
+	})
+	checkZero("Terminal.AltScreen", func() {
+		_ = term.AltScreen()
+	})
+	checkZero("Terminal.MouseTracking", func() {
+		_ = term.MouseTracking()
+	})
+	checkZero("Terminal.MouseShape", func() {
+		_ = term.MouseShape()
+	})
+	checkZero("Terminal.AtBottom", func() {
+		_ = term.AtBottom()
+	})
+	checkZero("Terminal.Cursor", func() {
+		_, _ = term.Cursor()
+	})
+	checkZero("Terminal.Scrollbar", func() {
+		_ = term.Scrollbar()
+	})
+	checkZero("Terminal.Size", func() {
+		_, _ = term.Size()
+	})
+	checkZero("Terminal.Mode", func() {
+		_ = term.Mode(ModeBracketedPaste)
+	})
+	// Re-seed one clean frame with styled and grapheme cells on row 0.
+	term.Write([]byte("\x1b[2J\x1b[H\x1b[1;32mstyled\x1b[0m 👍🏽\r\nsecond"))
+	r.Update(term)
+	r.Clean()
+
+	checkZero("RenderState.BeginUpdate+EndUpdate", func() {
+		if err := r.BeginUpdate(term); err != nil {
+			t.Fatal(err)
+		}
+		r.EndUpdate()
+	})
+	checkZero("RenderState.Clean", func() {
+		r.Clean()
+	})
+	checkZero("RenderState.Dirty", func() {
+		_ = r.Dirty()
+	})
+	checkZero("RenderState.Size", func() {
+		_, _ = r.Size()
+	})
+	checkZero("RenderState.Colors", func() {
+		_ = r.Colors()
+	})
+	checkZero("RenderState.Cursor", func() {
+		_ = r.Cursor()
+	})
+	checkZero("RenderState.Rows+NextRow", func() {
+		r.Rows()
+		for r.NextRow() {
+		}
+	})
+	checkZero("RenderState.RowCellsRaw", func() {
+		r.Rows()
+		for r.NextRow() {
+			_ = r.RowCellsRaw()
+		}
+	})
+	checkZero("RenderState.UnpackRowCells", func() {
+		r.Rows()
+		for r.NextRow() {
+			raw := r.RowCellsRaw()
+			_ = r.UnpackRowCells(raw)
+		}
+	})
+	checkZero("RenderState.PrepareRowCells", func() {
+		r.Rows()
+		for r.NextRow() {
+			r.PrepareRowCells()
+		}
+	})
+	checkZero("RenderState.RowMeta", func() {
+		r.Rows()
+		for r.NextRow() {
+			_ = r.RowDirty()
+			_ = r.RowWrapped()
+			_ = r.RowPrompt()
+			_ = r.RowID()
+			_, _, _ = r.RowSelection()
+		}
+	})
+
+	// Position row iterator on row 0 and prepare cells to test CellStyle and
+	// CellGraphemes directly.
+	r.Rows()
+	if !r.NextRow() {
+		t.Fatal("missing row 0")
+	}
+	r.PrepareRowCells()
+	checkZero("RenderState.CellStyle", func() {
+		_ = r.CellStyle(0)
+	})
+	checkZero("RenderState.CellGraphemes", func() {
+		graphemes = r.CellGraphemes(7, graphemes[:0])
+	})
+	if got := string(graphemes); got != "👍🏽" {
+		t.Errorf("CellGraphemes = %q, want %q", got, "👍🏽")
 	}
 }

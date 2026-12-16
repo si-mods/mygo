@@ -29,7 +29,17 @@ type Terminal struct {
 	deferred *DeferredClipboardRead
 	// reply gathers what the library writes while it answers a clipboard
 	// read, which WritePTY then gets at once.
-	reply *[]byte
+	reply     *[]byte
+	writeArgs [3]uintptr
+	// Scratch fields for zero-allocation hot queries via getField (serialized
+	// by the caller, per package doc).
+	getArgs      [3]uintptr
+	getBool      bool
+	getU16A      uint16
+	getU16B      uint16
+	getInt32     int32
+	getScrollbar Scrollbar
+	getMode      modeConfig
 }
 
 // ClipboardRead is a program's request to read the clipboard.
@@ -231,6 +241,17 @@ func (t *Terminal) get(data int, out unsafe.Pointer) error {
 	return result(call(fnTerminalGet, t.h, uintptr(data), uintptr(out)))
 }
 
+// getField reads data into a field of t itself (not a stack local). Callers
+// serialize calls on t, and t is heap-allocated and kept alive across the C
+// call, so passing its field pointer via callv avoids both variadic-slice
+// and pointer-escape allocations.
+func (t *Terminal) getField(data int, out unsafe.Pointer) error {
+	t.getArgs[0], t.getArgs[1], t.getArgs[2] = t.h, uintptr(data), uintptr(out)
+	err := result(callv(fnTerminalGet, t.getArgs[:3]))
+	runtime.KeepAlive(t)
+	return err
+}
+
 // Free frees the terminal.
 func (t *Terminal) Free() {
 	if t.h == 0 {
@@ -249,7 +270,7 @@ func (t *Terminal) Write(p []byte) {
 		// A read that was deferred but whose refusal never came, as of a
 		// library of another version, is stale.
 		t.deferred = nil
-		call(fnTerminalVTWrite, t.h, uintptr(unsafe.Pointer(&p[0])), uintptr(len(p)))
+		call3v(fnTerminalVTWrite, &t.writeArgs, t.h, uintptr(unsafe.Pointer(&p[0])), uintptr(len(p)))
 		t.deferred = nil
 		// A read that writes no refusal, as OSC 52's, leaves silent set;
 		// it is for that read alone.
@@ -264,19 +285,19 @@ func (t *Terminal) Resize(cols, rows, cellWidth, cellHeight int) error {
 
 // Size returns the size of the screen in cells.
 func (t *Terminal) Size() (cols, rows int) {
-	var c, r uint16
-	t.get(dataCols, unsafe.Pointer(&c))
-	t.get(dataRows, unsafe.Pointer(&r))
-	return int(c), int(r)
+	t.getU16A, t.getU16B = 0, 0
+	t.getField(dataCols, unsafe.Pointer(&t.getU16A))
+	t.getField(dataRows, unsafe.Pointer(&t.getU16B))
+	return int(t.getU16A), int(t.getU16B)
 }
 
 // Cursor returns the cursor's column and row in the active screen, the
 // bottom of the scrollback.
 func (t *Terminal) Cursor() (x, y int) {
-	var cx, cy uint16
-	t.get(dataCursorX, unsafe.Pointer(&cx))
-	t.get(dataCursorY, unsafe.Pointer(&cy))
-	return int(cx), int(cy)
+	t.getU16A, t.getU16B = 0, 0
+	t.getField(dataCursorX, unsafe.Pointer(&t.getU16A))
+	t.getField(dataCursorY, unsafe.Pointer(&t.getU16B))
+	return int(t.getU16A), int(t.getU16B)
 }
 
 // Reset resets the terminal fully (RIS).
@@ -366,8 +387,8 @@ const (
 
 // Mode reports whether a mode is set.
 func (t *Terminal) Mode(m Mode) bool {
-	c := modeConfig{mode: uint16(m)}
-	return t.get(dataMode, unsafe.Pointer(&c)) == nil && c.value
+	t.getMode = modeConfig{mode: uint16(m)}
+	return t.getField(dataMode, unsafe.Pointer(&t.getMode)) == nil && t.getMode.value
 }
 
 // SetMode sets a mode.
@@ -384,16 +405,16 @@ func (t *Terminal) SetModeDefault(m Mode, v bool) {
 
 // MouseTracking reports whether a program asked for mouse events.
 func (t *Terminal) MouseTracking() bool {
-	var v bool
-	return t.get(dataMouseTracking, unsafe.Pointer(&v)) == nil && v
+	t.getBool = false
+	return t.getField(dataMouseTracking, unsafe.Pointer(&t.getBool)) == nil && t.getBool
 }
 
 // MouseShape returns the pointer shape a program asked for (OSC 22), a
 // GhosttyMouseShape.
 func (t *Terminal) MouseShape() int {
-	var v int32
-	t.get(dataMouseShape, unsafe.Pointer(&v))
-	return int(v)
+	t.getInt32 = 0
+	t.getField(dataMouseShape, unsafe.Pointer(&t.getInt32))
+	return int(t.getInt32)
 }
 
 // TermColors are a terminal's colors; a color neither a program set nor a
@@ -422,22 +443,22 @@ func (t *Terminal) Colors(defaults bool) TermColors {
 // AltScreen reports whether the alternate screen shows, as in full-screen
 // programs.
 func (t *Terminal) AltScreen() bool {
-	var v int32
-	return t.get(dataActiveScreen, unsafe.Pointer(&v)) == nil && v == 1
+	t.getInt32 = 0
+	return t.getField(dataActiveScreen, unsafe.Pointer(&t.getInt32)) == nil && t.getInt32 == 1
 }
 
 // Scrollbar returns where the viewport is in the scrollback.
 func (t *Terminal) Scrollbar() Scrollbar {
-	var s Scrollbar
-	t.get(dataScrollbar, unsafe.Pointer(&s))
-	return s
+	t.getScrollbar = Scrollbar{}
+	t.getField(dataScrollbar, unsafe.Pointer(&t.getScrollbar))
+	return t.getScrollbar
 }
 
 // AtBottom reports whether the viewport follows the active screen, rather
 // than showing the scrollback.
 func (t *Terminal) AtBottom() bool {
-	var v bool
-	return t.get(dataViewportActive, unsafe.Pointer(&v)) != nil || v
+	t.getBool = false
+	return t.getField(dataViewportActive, unsafe.Pointer(&t.getBool)) != nil || t.getBool
 }
 
 // ScrollToTop, ScrollToBottom, ScrollBy and ScrollToRow move the viewport:

@@ -78,9 +78,13 @@ func View(t *Terminal) ui.Element {
 	})
 	root.Children(func() {
 		ui.For(v.rowList, func(y int) int { return y }, func(y int) {
-			el := ui.Box().BaseStyle(cover).Draw(func(p *ui.Painter, r ui.Rect) { v.drawRow(p, y, r) })
+			el := ui.Box().BaseStyle(cover).Draw(func(p *ui.Painter, r ui.Rect) { v.drawSlot(p, y, r) })
 			v.setRow(y, el)
-			ui.OnCleanup(func() { v.setRow(y, ui.Element{}) })
+			ui.OnCleanup(func() {
+				if y < len(v.rowEls) && v.rowEls[y] == el {
+					v.setRow(y, ui.Element{})
+				}
+			})
 		})
 		v.overlay = ui.Box().BaseStyle(cover).Draw(v.drawOverlay)
 		ui.Dynamic(v.prompt)
@@ -196,7 +200,7 @@ func cursorOf(shape int) style.CursorShape {
 func (t *Terminal) viewOf(c *ui.Context) *view {
 	v := t.v
 	if v == nil {
-		v = &view{t: t, painterGen: -1}
+		v = &view{t: t, painterGen: -1, shownCursorSlot: -1}
 		v.shaped.init(4096)
 		t.v = v
 	}
@@ -206,6 +210,10 @@ func (t *Terminal) viewOf(c *ui.Context) *view {
 	v.posts.Store(c)
 	v.rows0 = ui.NewSignal(0)
 	v.rowEls = v.rowEls[:0]
+	v.rowSlot = v.rowSlot[:0]
+	v.slotRow = v.slotRow[:0]
+	v.slotShift = v.slotShift[:0]
+	v.shownCursorSlot = -1
 	v.prompting = ui.NewSignal[*clipboardRequest](nil)
 	v.blinkStart = c.Now()
 	v.box, v.pscale = ui.Rect{}, 0
@@ -227,12 +235,15 @@ func (v *view) rowList() []int {
 	return v.indices[:n]
 }
 
-// setRow keeps the element of row y, or forgets it.
-func (v *view) setRow(y int, el ui.Element) {
-	for len(v.rowEls) <= y {
+// setRow keeps the element of slot, or forgets it.
+func (v *view) setRow(slot int, el ui.Element) {
+	for len(v.rowEls) <= slot {
 		v.rowEls = append(v.rowEls, ui.Element{})
 	}
-	v.rowEls[y] = el
+	v.rowEls[slot] = el
+	if el.Valid() && slot < len(v.slotShift) && v.slotShift[slot] != 0 {
+		el.Shift(0, v.slotShift[slot])
+	}
 }
 
 // view is what the view of a terminal keeps: its elements, and what its
@@ -298,19 +309,37 @@ type view struct {
 	barStyle ui.ScrollbarStyle
 	lines    []rowCache
 	shaped   lru
+	ascii    [4]asciiTable
 	// spare holds the rows of the refresh before, whose slices the next
 	// refresh's rows take (updateRows); taken marks the rows of the last
-	// refresh the next has taken, and key, keyStyles and graphemes hold a
-	// row's key as it is written (rowKey). moved marks the rows the last
-	// refresh made or moved, which paint again.
-	spare     []rowCache
-	taken     []bool
-	moved     []bool
-	key       []byte
-	keyStyles []uint16
-	graphemes []rune
+	// refresh the next has taken, and key, keyStyles, keyStyleVals and
+	// graphemes hold a row's key as it is written (rowKeyRaw). moved marks
+	// the rows the last refresh made or moved, and fromRow records which
+	// row of prev each row reused (-1 when built or cleared).
+	spare        []rowCache
+	taken        []bool
+	moved        []bool
+	fromRow      []int
+	key          []byte
+	keyStyles    []uint16
+	keyStyleVals []vt.Style
+	graphemes    []rune
+	buildStyles  []resolvedStyle
+	runText      []rune
+	runCols      []int16
+	runWidths    []int8
+	cellBuf      []rune
 	// shapeKey holds the key of text to shape as it is written (shape).
 	shapeKey []byte
+	// Slot mapping for persistent row elements translated via Element.Shift.
+	// Recycling slots keeps DOM child order fixed (paint z-order wraps across
+	// recycled rows, which is harmless for normal non-overlapping rows).
+	rowSlot         []int
+	slotRow         []int
+	slotShift       []float32
+	rowSlotTmp      []int
+	slotUsed        []bool
+	shownCursorSlot int
 	// images are the placements of images that show, and bitmaps their
 	// images' (readImages).
 	images  []shownImage
@@ -674,6 +703,10 @@ func (v *view) update(now time.Time, all bool) {
 	if t.term == nil {
 		t.mu.Unlock()
 		v.lines = v.lines[:0]
+		v.rowSlot = v.rowSlot[:0]
+		v.slotRow = v.slotRow[:0]
+		v.slotShift = v.slotShift[:0]
+		v.shownCursorSlot = -1
 		v.preview.active = false
 		v.preview.kind = previewNone
 		v.root.Repaint()
@@ -820,28 +853,116 @@ func (v *view) update(now time.Time, all bool) {
 		displayRows = len(v.preview.rows)
 	}
 	v.rows0.Set(displayRows)
-	repaint := func(y int) {
-		if y >= 0 && y < len(v.rowEls) {
-			v.rowEls[y].Repaint()
+	repaintRow := func(y int) {
+		if v.preview.active {
+			if y >= 0 && y < len(v.rowEls) {
+				v.rowEls[y].Repaint()
+			}
+			return
+		}
+		if y >= 0 && y < len(v.rowSlot) {
+			if s := v.rowSlot[y]; s >= 0 && s < len(v.rowEls) {
+				v.rowEls[s].Repaint()
+			}
 		}
 	}
 	repaintAll := prev == nil || top != oldTop || previewRepaint
 	if viewBoxChanged || top != oldTop || previewRepaint {
 		v.root.Repaint()
 	}
-	if repaintAll {
+	ch := float32(v.cellH) / v.scale
+	hasImages := len(v.images) > 0 || len(v.virtual) > 0 || len(v.shownImages) > 0 || v.shownVirtual > 0
+	slotsOK := len(v.rowSlot) == displayRows && len(v.slotRow) == displayRows && len(v.slotShift) == displayRows && len(v.rowEls) >= displayRows
+	if slotsOK {
 		for y := range displayRows {
-			repaint(y)
+			if !v.rowEls[y].Valid() {
+				slotsOK = false
+				break
+			}
 		}
-		if v.painter != nil {
+	}
+	if repaintAll || v.preview.active || !slotsOK || hasImages {
+		prevSlots := len(v.rowSlot)
+		prevShifts := len(v.slotShift)
+		v.rowSlot = growIntSlice(v.rowSlot, displayRows)
+		v.slotRow = growIntSlice(v.slotRow, displayRows)
+		if cap(v.slotShift) < displayRows {
+			v.slotShift = make([]float32, displayRows)
+		} else {
+			v.slotShift = v.slotShift[:displayRows]
+		}
+		for y := range displayRows {
+			shiftY := float32(0)
+			if !v.preview.active {
+				shiftY = float32(y-top) * ch
+			}
+			oldSlot := -1
+			if slotsOK && y < prevSlots {
+				oldSlot = v.rowSlot[y]
+			}
+			oldShift := float32(0)
+			if slotsOK && y < prevShifts {
+				oldShift = v.slotShift[y]
+			}
+			slotChanged := repaintAll || !slotsOK || oldSlot != y || oldShift != shiftY
+			v.rowSlot[y] = y
+			v.slotRow[y] = y
+			v.slotShift[y] = shiftY
+			if y < len(v.rowEls) && v.rowEls[y].Valid() {
+				v.rowEls[y].Shift(0, shiftY)
+				if slotChanged || (!v.preview.active && y < len(v.moved) && v.moved[y]) {
+					v.rowEls[y].Repaint()
+				}
+			}
+		}
+		if v.painter != nil && (repaintAll || anyMoved) {
 			v.overlay.Repaint()
 		}
 	} else {
-		for y, m := range v.moved {
-			if m {
-				repaint(y)
+		v.rowSlotTmp = growIntSlice(v.rowSlotTmp, displayRows)
+		if cap(v.slotUsed) < displayRows {
+			v.slotUsed = make([]bool, displayRows)
+		} else {
+			v.slotUsed = v.slotUsed[:displayRows]
+			clear(v.slotUsed)
+		}
+		for y := 0; y < displayRows; y++ {
+			if j := v.fromRow[y]; j >= 0 && j < len(v.rowSlot) {
+				s := v.rowSlot[j]
+				v.rowSlotTmp[y] = s
+				v.slotUsed[s] = true
+			}
+		}
+		free := 0
+		for y := 0; y < displayRows; y++ {
+			if v.fromRow[y] < 0 {
+				for v.slotUsed[free] {
+					free++
+				}
+				v.slotUsed[free] = true
+				v.rowSlotTmp[y] = free
+				v.rowEls[free].Repaint()
 				if v.painter != nil {
 					// The text a CursorPainter may draw over (DrawText).
+					v.overlay.Repaint()
+				}
+			}
+		}
+		v.rowSlot, v.rowSlotTmp = v.rowSlotTmp, v.rowSlot
+		for y := 0; y < displayRows; y++ {
+			s := v.rowSlot[y]
+			v.slotRow[s] = y
+			shiftY := float32(y-top) * ch
+			v.slotShift[s] = shiftY
+			v.rowEls[s].Shift(0, shiftY)
+			if j := v.fromRow[y]; j >= 0 && j != y {
+				cursorChanged := v.painter == nil && (v.shownCursor.cursor.Y == j || (v.cursor.Visible && v.cursor.InView && v.cursor.Y == y))
+				matchChanged := hasMatchOnRow(oldMatches, j) || hasMatchOnRow(v.matches, y)
+				hoverChanged := (v.shownHover.on() && j >= v.shownHover.row && j <= v.shownHover.last) || (v.hover.on() && y >= v.hover.row && y <= v.hover.last)
+				if cursorChanged || matchChanged || hoverChanged {
+					v.rowEls[s].Repaint()
+				}
+				if v.painter != nil {
 					v.overlay.Repaint()
 				}
 			}
@@ -859,12 +980,15 @@ func (v *view) update(now time.Time, all bool) {
 	look := v.cursorLook()
 	if look != v.shownCursor {
 		if v.preview.active {
-			repaint(v.shownPreviewCursorY)
-			repaint(v.preview.cursorY)
+			repaintRow(v.shownPreviewCursorY)
+			repaintRow(v.preview.cursorY)
 			v.shownPreviewCursorY = v.preview.cursorY
 		} else {
-			repaint(v.shownCursor.cursor.Y)
-			repaint(look.cursor.Y)
+			if v.shownCursorSlot >= 0 && v.shownCursorSlot < len(v.rowEls) && v.rowEls[v.shownCursorSlot].Valid() {
+				v.rowEls[v.shownCursorSlot].Repaint()
+			}
+			repaintRow(v.shownCursor.cursor.Y)
+			repaintRow(look.cursor.Y)
 		}
 		v.shownCursor = look
 		if v.painter != nil {
@@ -875,13 +999,18 @@ func (v *view) update(now time.Time, all bool) {
 	} else if v.preview.active {
 		v.shownPreviewCursorY = v.preview.cursorY
 	}
+	if !v.preview.active && look.cursor.Y >= 0 && look.cursor.Y < len(v.rowSlot) {
+		v.shownCursorSlot = v.rowSlot[look.cursor.Y]
+	} else {
+		v.shownCursorSlot = -1
+	}
 	// The search's matches, the hovered link and the images.
 	if !slices.Equal(oldMatches, v.matches) {
 		for _, m := range oldMatches {
-			repaint(m.y)
+			repaintRow(m.y)
 		}
 		for _, m := range v.matches {
-			repaint(m.y)
+			repaintRow(m.y)
 		}
 	}
 	v.shownMatches = oldMatches[:0]
@@ -893,16 +1022,16 @@ func (v *view) update(now time.Time, all bool) {
 		for _, h := range [2]linkSpan{v.shownHover, v.hover} {
 			if h.on() {
 				for y := h.row; y <= h.last; y++ {
-					repaint(y)
+					repaintRow(y)
 				}
 			}
 		}
 		v.shownHover = v.hover
 	}
 	if nv := len(v.virtual); !slices.Equal(v.shownImages, v.images) || nv > 0 || v.shownVirtual > 0 {
-		if !slices.Equal(v.shownImages, v.images) || nv != v.shownVirtual || nv > 0 && v.moved != nil {
+		if !slices.Equal(v.shownImages, v.images) || nv != v.shownVirtual || nv > 0 && anyMoved {
 			for y := range v.lines {
-				repaint(y)
+				repaintRow(y)
 			}
 		}
 		v.shownImages = append(v.shownImages[:0], v.images...)

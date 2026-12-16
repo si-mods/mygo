@@ -120,6 +120,12 @@ func (e *engine) ink(id nodeID) (Rect, bool) {
 		keep = keep && e.inks[c].ok
 		cr.X += cn.x
 		cr.Y += cn.y
+		if cn.shifted {
+			if xe := e.ext[c]; xe != nil {
+				cr.X += xe.shiftX
+				cr.Y += xe.shiftY
+			}
+		}
 		r = union(r, cr)
 	}
 	return r, keep

@@ -148,7 +148,7 @@ func (e *engine) buildFlowIndex(id nodeID, row bool, capHint int) {
 		if cn.flags&(flagHidden|flagRemoved) != 0 {
 			continue
 		}
-		if cn.flags&(flagExiting|flagPosed|flagMoving|flagEntering|flagCollapsing|flagOverflows) != 0 || cn.lifted {
+		if cn.flags&(flagExiting|flagPosed|flagMoving|flagEntering|flagCollapsing|flagOverflows) != 0 || cn.lifted || cn.shifted {
 			return
 		}
 		target := c
@@ -168,7 +168,7 @@ func (e *engine) buildFlowIndex(id nodeID, row bool, capHint int) {
 			if tn.flags&(flagHidden|flagRemoved) != 0 {
 				continue
 			}
-			if tn.flags&(flagExiting|flagPosed|flagMoving|flagEntering|flagCollapsing|flagOverflows) != 0 || tn.lifted {
+			if tn.flags&(flagExiting|flagPosed|flagMoving|flagEntering|flagCollapsing|flagOverflows) != 0 || tn.lifted || tn.shifted {
 				return
 			}
 		}

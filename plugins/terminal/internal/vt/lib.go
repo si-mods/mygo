@@ -302,11 +302,16 @@ var cell struct {
 	// paletteIndex, r, g and b are the content of cells holding only a
 	// background color.
 	paletteIndex, r, g, b bitField
+	// emptyMask and *KeyMask are precomputed masks for fast raw cell
+	// inspection without unpacking.
+	emptyMask, cpKeyMask, palKeyMask, rgbKeyMask uint64
 }
 
 type bitField struct{ lsb, width uint }
 
 func (f bitField) of(v uint64) uint64 { return v >> f.lsb & (1<<f.width - 1) }
+
+func (f bitField) mask() uint64 { return (uint64(1)<<f.width - 1) << f.lsb }
 
 // manifest is what ghostty_type_json describes.
 type manifest struct {
@@ -491,5 +496,9 @@ func (m *manifest) check() error {
 	arm(&cell.r, "BG_COLOR_RGB", "r")
 	arm(&cell.g, "BG_COLOR_RGB", "g")
 	arm(&cell.b, "BG_COLOR_RGB", "b")
+	cell.emptyMask = cell.tag.mask() | cell.codepoint.mask() | cell.styleID.mask() | cell.wide.mask() | cell.hyperlink.mask()
+	cell.cpKeyMask = cell.tag.mask() | cell.codepoint.mask() | cell.wide.mask()
+	cell.palKeyMask = cell.tag.mask() | cell.paletteIndex.mask() | cell.wide.mask()
+	cell.rgbKeyMask = cell.tag.mask() | cell.r.mask() | cell.g.mask() | cell.b.mask() | cell.wide.mask()
 	return errors.Join(errs...)
 }

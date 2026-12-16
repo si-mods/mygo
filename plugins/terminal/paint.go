@@ -118,6 +118,7 @@ func (v *view) layout(r ui.Rect, scale float32) {
 		v.cellH = max(int(math.Round(float64((m.Ascent+m.Descent+m.LineGap)*fk.lineHeight*scale))), 1)
 		v.baseline = int(math.Round(float64((float32(v.cellH)-(m.Ascent+m.Descent)*scale)/2 + m.Ascent*scale)))
 		v.shaped.clear()
+		v.ascii = [4]asciiTable{}
 		v.lines = v.lines[:0]
 	}
 	v.size = [2]float32{r.W, r.H}
@@ -146,13 +147,25 @@ func (v *view) updateRows(rs *vt.RenderState, prev []rowCache, all bool, cols, r
 		next = make([]rowCache, rows)
 	}
 	next = next[:rows]
-	v.taken = append(v.taken[:0], make([]bool, len(prev))...)
-	v.moved = append(v.moved[:0], make([]bool, rows)...)
+	if cap(v.taken) < len(prev) {
+		v.taken = make([]bool, len(prev))
+	} else {
+		v.taken = v.taken[:len(prev)]
+		clear(v.taken)
+	}
+	if cap(v.moved) < rows {
+		v.moved = make([]bool, rows)
+	} else {
+		v.moved = v.moved[:rows]
+		clear(v.moved)
+	}
+	v.fromRow = growIntSlice(v.fromRow, rows)
 	y := 0
 	take := func(line *rowCache, j int) {
 		*line, prev[j] = prev[j], *line
 		v.taken[j] = true
 		v.moved[y] = j != y
+		v.fromRow[y] = j
 	}
 	for rs.Rows(); y < rows && rs.NextRow(); y++ {
 		line := &next[y]
@@ -163,23 +176,45 @@ func (v *view) updateRows(rs *vt.RenderState, prev []rowCache, all bool, cols, r
 			take(line, y)
 			continue
 		}
-		cells := rs.RowCells()
-		v.key = v.rowKey(v.key[:0], rs, cells, cols)
+		raw := rs.RowCellsRaw()
+		selA, selB, hasSel := rs.RowSelection()
+		wrapped := rs.RowWrapped()
+		var prepared bool
+		v.key, prepared = v.rowKeyRaw(v.key[:0], rs, raw, cols, selA, selB, hasSel, wrapped)
 		h := maphash.Bytes(rowSeed, v.key)
 		if j := v.sameRow(prev, y, h, v.key); j >= 0 {
 			take(line, j)
 			continue
 		}
-		v.buildRow(line, rs, cells, cols)
+		cells := rs.UnpackRowCells(raw)
+		v.buildRow(line, rs, cells, cols, wrapped, selA, selB, hasSel, prepared)
 		line.key, line.hash = append(line.key[:0], v.key...), h
 		v.moved[y] = true
+		v.fromRow[y] = -1
 		v.built++
 	}
 	for ; y < rows; y++ {
 		next[y].clear()
 		v.moved[y] = true
+		v.fromRow[y] = -1
 	}
 	v.lines, v.spare = next, v.lines
+}
+
+func growIntSlice(s []int, n int) []int {
+	if cap(s) < n {
+		return make([]int, n)
+	}
+	return s[:n]
+}
+
+func hasMatchOnRow(matches []matchSpan, y int) bool {
+	for _, m := range matches {
+		if m.y == y {
+			return true
+		}
+	}
+	return false
 }
 
 // rowSeed seeds the hashes of rows' keys.
@@ -203,44 +238,64 @@ func (v *view) sameRow(prev []rowCache, y int, h uint64, key []byte) int {
 	return -1
 }
 
-// rowKey appends to k what buildRow makes the render state's current row
-// from: the cells of its columns, their styles, graphemes and
-// backgrounds, and its selection. The ids of styles are the row's page's
-// own: each style is written in full where it first appears, and the
-// cells after it refer to it by its place among the row's styles. The
-// empty cells that end the row are only counted.
-func (v *view) rowKey(k []byte, rs *vt.RenderState, cells []vt.Cell, cols int) []byte {
+// rowKeyRaw appends to k what buildRow makes the render state's current row
+// from, directly from the packed GhosttyCell values without unpacking: the
+// cells of its columns, their styles, graphemes and backgrounds, and its
+// selection. The ids of styles are the row's page's own: each style is
+// written in full where it first appears, and cached in v.keyStyles /
+// v.keyStyleVals for buildRow. The empty cells that end the row are only
+// counted. It returns k and whether rs.PrepareRowCells was called.
+func (v *view) rowKeyRaw(k []byte, rs *vt.RenderState, raw []uint64, cols, selA, selB int, hasSel, wrapped bool) ([]byte, bool) {
 	u32 := binary.LittleEndian.AppendUint32
-	cells = cells[:min(len(cells), cols)]
-	n := len(cells)
-	for len(cells) > 0 && cells[len(cells)-1] == (vt.Cell{}) {
-		cells = cells[:len(cells)-1]
+	raw = raw[:min(len(raw), cols)]
+	n := len(raw)
+	for len(raw) > 0 && vt.RawCellEmpty(raw[len(raw)-1]) {
+		raw = raw[:len(raw)-1]
 	}
-	a, b, sel := rs.RowSelection()
-	k = slices.Grow(k, 17+11*len(cells))
+	k = slices.Grow(k, 17+10*len(raw))
 	k = u32(k, uint32(cols))
 	k = u32(k, uint32(n))
-	k = u32(k, uint32(a))
-	k = u32(k, uint32(b))
-	k = append(k, bit(sel)|bit(rs.RowWrapped())<<1)
+	k = u32(k, uint32(selA))
+	k = u32(k, uint32(selB))
+	k = append(k, bit(hasSel)|bit(wrapped)<<1)
 	ids := v.keyStyles[:0]
-	for x, c := range cells {
-		k = u32(k, uint32(c.Codepoint))
-		k = append(k, byte(c.Wide), bit(c.Grapheme)|bit(c.HasBackground)<<1|bit(c.Palette)<<2, c.Background.R, c.Background.G, c.Background.B)
+	vals := v.keyStyleVals[:0]
+	prepared := false
+	lastSID := uint16(0)
+	lastIdx := uint16(0)
+	for x, c := range raw {
+		k = binary.LittleEndian.AppendUint64(k, vt.RawCellKeyBits(c))
 		// The style's place among the row's, from 1, or 0 for the
 		// default, and the style itself where it first appears.
-		n := 0
-		if c.Style != 0 {
-			n = slices.Index(ids, c.Style) + 1
+		sid := vt.RawCellStyleID(c)
+		switch {
+		case sid == 0:
+			k = binary.LittleEndian.AppendUint16(k, 0)
+		case sid == lastSID:
+			k = binary.LittleEndian.AppendUint16(k, lastIdx)
+		default:
+			if idx := slices.Index(ids, sid); idx >= 0 {
+				lastIdx = uint16(idx + 1)
+				k = binary.LittleEndian.AppendUint16(k, lastIdx)
+			} else {
+				if !prepared {
+					rs.PrepareRowCells()
+					prepared = true
+				}
+				st := rs.CellStyle(x)
+				ids = append(ids, sid)
+				vals = append(vals, st)
+				lastIdx = uint16(len(ids))
+				k = binary.LittleEndian.AppendUint16(k, lastIdx)
+				k = appendStyle(k, st)
+			}
+			lastSID = sid
 		}
-		if c.Style != 0 && n == 0 {
-			ids = append(ids, c.Style)
-			k = binary.LittleEndian.AppendUint16(k, uint16(len(ids)))
-			k = appendStyle(k, rs.CellStyle(x))
-		} else {
-			k = binary.LittleEndian.AppendUint16(k, uint16(n))
-		}
-		if c.Grapheme {
+		if vt.RawCellIsGrapheme(c) {
+			if !prepared {
+				rs.PrepareRowCells()
+				prepared = true
+			}
 			v.graphemes = rs.CellGraphemes(x, v.graphemes[:0])
 			k = u32(k, uint32(len(v.graphemes)))
 			for _, r := range v.graphemes {
@@ -249,7 +304,8 @@ func (v *view) rowKey(k []byte, rs *vt.RenderState, cells []vt.Cell, cols int) [
 		}
 	}
 	v.keyStyles = ids
-	return k
+	v.keyStyleVals = vals
+	return k, prepared
 }
 
 // appendStyle appends a style to a row's key.
@@ -366,18 +422,24 @@ func contrast(a, b float32) float32 {
 	return (a + 0.05) / (b + 0.05)
 }
 
+type resolvedStyle struct {
+	id uint16
+	r  resolved
+}
+
 // buildRow makes the cache of the render state's current row, whose
-// cells RowCells returned.
-func (v *view) buildRow(line *rowCache, rs *vt.RenderState, cells []vt.Cell, cols int) {
+// cells UnpackRowCells returned.
+func (v *view) buildRow(line *rowCache, rs *vt.RenderState, cells []vt.Cell, cols int, wrapped bool, selA, selB int, hasSel, prepared bool) {
 	line.clear()
 	line.ok, line.filled = true, true
-	line.wrapped = rs.RowWrapped()
-	line.selA, line.selB, line.sel = rs.RowSelection()
+	line.wrapped = wrapped
+	line.selA, line.selB, line.sel = selA, selB, hasSel
+	cells = cells[:min(len(cells), cols)]
 	if line.sel {
 		// Expand a selection that starts on a wide character's trailing
 		// spacer or ends on its leading cell so wide characters are never
 		// highlighted in half.
-		n := min(len(cells), cols)
+		n := len(cells)
 		if line.selA > 0 && line.selA < n && cells[line.selA].Wide == vt.SpacerTail {
 			line.selA--
 		}
@@ -387,9 +449,19 @@ func (v *view) buildRow(line *rowCache, rs *vt.RenderState, cells []vt.Cell, col
 	}
 	def := resolved{fg: color(v.colors.Foreground), bg: color(v.colors.Background)}
 	def.shapeFg = def.fg
-	var styles []struct {
-		id uint16
-		r  resolved
+	styles := v.buildStyles[:0]
+	rawStyleOf := func(c vt.Cell, x int) vt.Style {
+		if c.Style == 0 {
+			return vt.Style{}
+		}
+		if idx := slices.Index(v.keyStyles, c.Style); idx >= 0 {
+			return v.keyStyleVals[idx]
+		}
+		if !prepared {
+			rs.PrepareRowCells()
+			prepared = true
+		}
+		return rs.CellStyle(x)
 	}
 	styleOf := func(c vt.Cell, x int) resolved {
 		if c.Style == 0 {
@@ -400,27 +472,23 @@ func (v *view) buildRow(line *rowCache, rs *vt.RenderState, cells []vt.Cell, col
 				return s.r
 			}
 		}
-		r := v.resolve(rs.CellStyle(x))
-		styles = append(styles, struct {
-			id uint16
-			r  resolved
-		}{c.Style, r})
+		r := v.resolve(rawStyleOf(c, x))
+		styles = append(styles, resolvedStyle{c.Style, r})
 		return r
 	}
-	var run struct {
-		text    []rune
-		cols    []int16 // the column of each rune
-		widths  []int8
-		fg      style.Color
-		variant int
-	}
+	runText := v.runText[:0]
+	runCols := v.runCols[:0]
+	runWidths := v.runWidths[:0]
+	var runFg style.Color
+	var runVariant int
 	flush := func() {
-		v.shapeRun(line, run.text, run.cols, run.widths, run.fg, run.variant)
-		run.text, run.cols, run.widths = run.text[:0], run.cols[:0], run.widths[:0]
+		v.shapeRun(line, runText, runCols, runWidths, runFg, runVariant)
+		runText, runCols, runWidths = runText[:0], runCols[:0], runWidths[:0]
 	}
-	var buf []rune
-	for x := 0; x < len(cells) && x < cols; x++ {
-		c := cells[x]
+	buf := v.cellBuf[:0]
+	lastStyleID := uint16(0)
+	lastStyle := def
+	for x, c := range cells {
 		if c.Wide == vt.SpacerHead {
 			if x == cols-1 {
 				line.spacerTail = true
@@ -435,7 +503,11 @@ func (v *view) buildRow(line *rowCache, rs *vt.RenderState, cells []vt.Cell, col
 			w = 2
 			line.wide = append(line.wide, int16(x))
 		}
-		st := styleOf(c, x)
+		st := lastStyle
+		if c.Style != lastStyleID {
+			st = styleOf(c, x)
+			lastStyleID, lastStyle = c.Style, st
+		}
 		if c.HasBackground {
 			bg := c.Background
 			if c.Palette {
@@ -474,13 +546,17 @@ func (v *view) buildRow(line *rowCache, rs *vt.RenderState, cells []vt.Cell, col
 			line.usedCols = max(line.usedCols, x+w)
 			var marks []rune
 			if c.Grapheme {
+				if !prepared {
+					rs.PrepareRowCells()
+					prepared = true
+				}
 				buf = rs.CellGraphemes(x, buf[:0])
 				marks = buf
 				if len(marks) > 0 && marks[0] == placeholder {
 					marks = marks[1:]
 				}
 			}
-			line.holders = addHolder(line.holders, x, readHolder(rs.CellStyle(x), marks))
+			line.holders = addHolder(line.holders, x, readHolder(rawStyleOf(c, x), marks))
 			cp = ' '
 		}
 		if noMinContrast(cp) {
@@ -494,35 +570,45 @@ func (v *view) buildRow(line *rowCache, rs *vt.RenderState, cells []vt.Cell, col
 		if cp != ' ' || c.Grapheme {
 			line.usedCols = max(line.usedCols, x+w)
 		}
-		if len(run.text) > 0 && (st.variant != run.variant || st.fg != run.fg) {
+		if len(runText) > 0 && (st.variant != runVariant || st.fg != runFg) {
 			if cp == ' ' {
 				// A space draws nothing: it can join any run.
-				st.variant, st.fg = run.variant, run.fg
+				st.variant, st.fg = runVariant, runFg
 			} else {
 				flush()
 			}
 		}
-		if len(run.text) == 0 {
-			run.fg, run.variant = st.fg, st.variant
+		if len(runText) == 0 {
+			runFg, runVariant = st.fg, st.variant
 		}
-		buf = buf[:0]
-		if c.Grapheme && cp != ' ' {
-			buf = rs.CellGraphemes(x, buf)
+		if !c.Grapheme || cp == ' ' {
+			runText = append(runText, cp)
+			runCols = append(runCols, int16(x))
+			runWidths = append(runWidths, int8(w))
+			continue
 		}
+		if !prepared {
+			rs.PrepareRowCells()
+			prepared = true
+		}
+		buf = rs.CellGraphemes(x, buf[:0])
 		if len(buf) == 0 {
 			buf = append(buf, cp)
 		}
 		for i, r := range buf {
-			run.text = append(run.text, r)
-			run.cols = append(run.cols, int16(x))
+			runText = append(runText, r)
+			runCols = append(runCols, int16(x))
 			ww := int8(0) // the runes after the first share its cell
 			if i == 0 {
 				ww = int8(w)
 			}
-			run.widths = append(run.widths, ww)
+			runWidths = append(runWidths, ww)
 		}
 	}
 	flush()
+	v.buildStyles = styles
+	v.runText, v.runCols, v.runWidths = runText, runCols, runWidths
+	v.cellBuf = buf
 }
 
 func (r resolved) ulColor() style.Color {
@@ -543,6 +629,145 @@ func (v *view) addDeco(line *rowCache, x0, x1, kind int, c style.Color) {
 	line.decos = append(line.decos, deco{x0, x1, kind, c})
 }
 
+type asciiTable struct {
+	ready, plainOK, alphaOK bool
+	glyphs                  [95]ui.Glyph
+	offs                    [95]float32
+	fits                    [95]bool
+}
+
+const (
+	asciiFullProbe  = "-> => != === <= >= :: // /* */ ++ -- && || << >> ** ?? .. __ ## $$ %% @@ ~~ ^^ \\\\ <| |> <> [] () {} ;; '' \"\" www fi fl ff 0x 0X 2x3 AV To Wa mi wm il"
+	asciiAlphaProbe = "fi fl ff www 0x 0X 2x3 a, 1 AV To Wa mi wm il"
+)
+
+func (v *view) asciiTable(variant int) *asciiTable {
+	t := &v.ascii[variant&3]
+	if t.ready {
+		return t
+	}
+	t.ready = true
+	if v.scale <= 0 || v.cellW <= 0 || v.fitW <= 0 {
+		return t
+	}
+	var buf [95 * 2]byte
+	for i := range 95 {
+		buf[2*i] = ' '
+		buf[2*i+1] = byte(0x20 + i)
+	}
+	f := v.fonts[variant&3]
+	shaped := ui.Shape(string(buf[:]), f)
+	var counts [95]int
+	space0 := 0
+	for _, g := range shaped {
+		if g.Cluster == 0 {
+			space0++
+		}
+		if g.Cluster >= 0 && g.Cluster < len(buf) && g.Cluster%2 == 1 {
+			idx := (g.Cluster - 1) / 2
+			counts[idx]++
+			if counts[idx] == 1 {
+				t.glyphs[idx] = g
+			}
+		}
+	}
+	cw, fw := float32(v.cellW)/v.scale, float32(v.fitW)/v.scale
+	for i := range 95 {
+		if counts[i] != 1 {
+			continue
+		}
+		g := t.glyphs[i]
+		if g.Runes != 1 || g.RTL || !(g.Advance > 0) || fw/g.Advance < 0.95 {
+			continue
+		}
+		if i == 0 && space0 != 1 {
+			continue
+		}
+		t.offs[i] = float32(math.Round(float64((cw-g.Advance)/2*v.scale))) / v.scale
+		t.fits[i] = true
+	}
+	probeOK := func(probe string) bool {
+		gs := ui.Shape(probe, f)
+		if len(gs) != len(probe) {
+			return false
+		}
+		for k, g := range gs {
+			if g.Cluster != k || g.Runes != 1 {
+				return false
+			}
+			idx := int(probe[k] - 0x20)
+			if counts[idx] != 1 {
+				return false
+			}
+			want := t.glyphs[idx]
+			if math.Abs(float64(g.Advance-want.Advance)) >= 1e-4 {
+				return false
+			}
+			got := g
+			got.Cluster, got.Runes, got.X, got.Advance = want.Cluster, want.Runes, want.X, want.Advance
+			if got != want {
+				return false
+			}
+		}
+		return true
+	}
+	t.plainOK = probeOK(asciiFullProbe)
+	if t.plainOK {
+		t.alphaOK = true
+	} else {
+		t.alphaOK = probeOK(asciiAlphaProbe)
+	}
+	return t
+}
+
+func isAlphaFastASCII(r rune) bool {
+	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == ' ' || r == ','
+}
+
+func (v *view) shapeRunASCII(line *rowCache, t *asciiTable, text []rune, cols []int16, widths []int8, fg style.Color) bool {
+	needAlpha := !t.plainOK
+	var prev rune
+	for k, r := range text {
+		if r < 0x20 || r > 0x7e || widths[k] != 1 || !t.fits[r-0x20] {
+			return false
+		}
+		if needAlpha {
+			if !isAlphaFastASCII(r) {
+				return false
+			}
+			switch prev {
+			case 'f':
+				if r == 'f' || r == 'i' || r == 'l' {
+					return false
+				}
+			case 'w':
+				if r == 'w' {
+					return false
+				}
+			default:
+				if prev >= '0' && prev <= '9' && (r == 'x' || r == 'X') {
+					return false
+				}
+			}
+			prev = r
+		}
+	}
+	cw := float32(v.cellW) / v.scale
+	out := line.nextRun(fg, 0)
+	out.glyphs = slices.Grow(out.glyphs, len(text))
+	out.cols = slices.Grow(out.cols, len(text))
+	for k, r := range text {
+		idx := r - 0x20
+		gl := t.glyphs[idx]
+		gl.Cluster, gl.Runes = k, 1
+		gl.X = float32(cols[k])*cw + t.offs[idx]
+		out.glyphs = append(out.glyphs, gl)
+		out.cols = append(out.cols, cols[k])
+	}
+	line.runs = append(line.runs, out)
+	return true
+}
+
 // shapeRun shapes a run of cells and places its glyphs in their cells.
 func (v *view) shapeRun(line *rowCache, text []rune, cols []int16, widths []int8, fg style.Color, variant int) {
 	// Trailing spaces draw nothing.
@@ -551,6 +776,11 @@ func (v *view) shapeRun(line *rowCache, text []rune, cols []int16, widths []int8
 	}
 	if len(text) == 0 {
 		return
+	}
+	if t := v.asciiTable(variant); t.plainOK || t.alphaOK {
+		if v.shapeRunASCII(line, t, text, cols, widths, fg) {
+			return
+		}
 	}
 	shaped := v.shape(text, variant, 1)
 	cw, fw := float32(v.cellW)/v.scale, float32(v.fitW)/v.scale
@@ -652,6 +882,31 @@ func (v *view) shape(text []rune, variant int, scale float32) []ui.Glyph {
 // keyText is where the text starts in a key of the cache of shaped text.
 const keyText = 5
 
+// drawSlot paints the row currently assigned to element slot, recovering
+// the root view's box from the slot's Shift offset.
+func (v *view) drawSlot(p *ui.Painter, slot int, r ui.Rect) {
+	if v.scale == 0 {
+		return
+	}
+	if v.preview.active {
+		v.drawRow(p, slot, r)
+		return
+	}
+	if slot < 0 || slot >= len(v.slotRow) {
+		return
+	}
+	y := v.slotRow[slot]
+	if y < 0 || y >= len(v.lines) {
+		return
+	}
+	rootY := r.Y - v.slotShift[slot]
+	if math.Abs(float64(rootY-v.box.Y)) < 1e-3 {
+		rootY = v.box.Y
+	}
+	rootRect := ui.Rect{X: r.X, Y: rootY, W: r.W, H: r.H}
+	v.drawRow(p, y, rootRect)
+}
+
 // drawRow paints row y of the grid in the view's box r: its
 // backgrounds, the selection, the search's matches, the images and what
 // placeholders show in it, its text, the hovered link's underline and the
@@ -688,16 +943,21 @@ func (v *view) drawRow(p *ui.Painter, y int, r ui.Rect) {
 	if line.sel {
 		p.Fill(ui.Rect{X: ox + float32(line.selA)*cw, Y: ry, W: float32(line.selB-line.selA+1) * cw, H: ch}, selection, 0)
 	}
-	match, matchText, selMatch, selMatchText := v.searchColors()
-	var spans []matchSpan
-	for _, m := range v.matches {
-		if m.y == y {
-			c := match
-			if m.selected {
-				c = selMatch
+	var spanBuf [4]matchSpan
+	spans := spanBuf[:0]
+	var matchText, selMatchText style.Color
+	if len(v.matches) > 0 {
+		var match, selMatch style.Color
+		match, matchText, selMatch, selMatchText = v.searchColors()
+		for _, m := range v.matches {
+			if m.y == y {
+				c := match
+				if m.selected {
+					c = selMatch
+				}
+				p.Fill(ui.Rect{X: ox + float32(m.x0)*cw, Y: ry, W: float32(m.x1-m.x0+1) * cw, H: ch}, c, 0)
+				spans = append(spans, m)
 			}
-			p.Fill(ui.Rect{X: ox + float32(m.x0)*cw, Y: ry, W: float32(m.x1-m.x0+1) * cw, H: ch}, c, 0)
-			spans = append(spans, m)
 		}
 	}
 	v.drawImages(p, belowText, ox, oy, y, band)
@@ -720,20 +980,20 @@ func (v *view) drawRow(p *ui.Painter, y int, r ui.Rect) {
 			if m.selected {
 				c = selMatchText
 			}
-			p.Clip(ui.Rect{X: left, Y: r.Y, W: a - left, H: r.H}, 0, func() { text(style.Color{}) })
-			p.Clip(ui.Rect{X: a, Y: r.Y, W: b - a, H: r.H}, 0, func() { text(c) })
+			p.Clip(ui.Rect{X: left, Y: ry - ch, W: a - left, H: 3 * ch}, 0, func() { text(style.Color{}) })
+			p.Clip(ui.Rect{X: a, Y: ry - ch, W: b - a, H: 3 * ch}, 0, func() { text(c) })
 			left = b
 		}
-		p.Clip(ui.Rect{X: left, Y: r.Y, W: r.X + r.W - left, H: r.H}, 0, func() { text(style.Color{}) })
+		p.Clip(ui.Rect{X: left, Y: ry - ch, W: r.X + r.W - left, H: 3 * ch}, 0, func() { text(style.Color{}) })
 	case !line.sel || v.theme.SelectionText.A == 0:
 		text(style.Color{})
 	default:
 		// The selected text takes the selection's color in its cells,
 		// as far as its glyphs reach.
 		a, b := ox+float32(line.selA)*cw, ox+float32(line.selB+1)*cw
-		p.Clip(ui.Rect{X: r.X, Y: r.Y, W: a - r.X, H: r.H}, 0, func() { text(style.Color{}) })
-		p.Clip(ui.Rect{X: a, Y: r.Y, W: b - a, H: r.H}, 0, func() { text(v.theme.SelectionText) })
-		p.Clip(ui.Rect{X: b, Y: r.Y, W: r.X + r.W - b, H: r.H}, 0, func() { text(style.Color{}) })
+		p.Clip(ui.Rect{X: r.X, Y: ry - ch, W: a - r.X, H: 3 * ch}, 0, func() { text(style.Color{}) })
+		p.Clip(ui.Rect{X: a, Y: ry - ch, W: b - a, H: 3 * ch}, 0, func() { text(v.theme.SelectionText) })
+		p.Clip(ui.Rect{X: b, Y: ry - ch, W: r.X + r.W - b, H: 3 * ch}, 0, func() { text(style.Color{}) })
 	}
 	v.drawImages(p, aboveText, ox, oy, y, band)
 	if h := v.hover; h.on() && y >= h.row && y <= h.last {
@@ -782,17 +1042,24 @@ func (v *view) drawOverlay(p *ui.Painter, r ui.Rect) {
 	v.drawScrollbar(p, r)
 }
 
+var (
+	defaultSearchColor        = style.Hex("#ffe082")
+	defaultSearchTextColor    = style.Hex("#000000")
+	defaultSearchSelColor     = style.Hex("#f2a57e")
+	defaultSearchSelTextColor = style.Hex("#000000")
+)
+
 // searchColors returns the colors of the search's matches and their text,
 // then the selected match's: the theme's, else Ghostty's.
 func (v *view) searchColors() (match, matchText, sel, selText style.Color) {
 	th := v.theme
-	or := func(c style.Color, def string) style.Color {
+	or := func(c, def style.Color) style.Color {
 		if c.A == 0 {
-			return style.Hex(def)
+			return def
 		}
 		return c
 	}
-	return or(th.Search, "#ffe082"), or(th.SearchText, "#000000"), or(th.SearchSelected, "#f2a57e"), or(th.SearchSelectedText, "#000000")
+	return or(th.Search, defaultSearchColor), or(th.SearchText, defaultSearchTextColor), or(th.SearchSelected, defaultSearchSelColor), or(th.SearchSelectedText, defaultSearchSelTextColor)
 }
 
 // extendPadding paints the padding around the grid with the backgrounds
