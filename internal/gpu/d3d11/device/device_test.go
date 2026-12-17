@@ -4,6 +4,7 @@ package device
 
 import (
 	"os"
+	"sync"
 	"syscall"
 	"testing"
 	"unsafe"
@@ -147,6 +148,66 @@ func TestUserChoseGPU(t *testing.T) {
 	}
 	call(context, 2)
 	call(device, 2)
+}
+
+func TestAdapterLUID(t *testing.T) {
+	// With no active shared hardware device, AdapterLUID still reports the GPU
+	// adapter LUID without leaving a device pinned in hardwarePool.
+	low0, high0, ok0 := AdapterLUID()
+	hardwarePool.Lock()
+	pinned := hardwarePool.current != nil
+	hardwarePool.Unlock()
+	if pinned {
+		t.Fatal("AdapterLUID pinned a shared hardware device when none was active")
+	}
+
+	lease, err := AcquireOnGPU()
+	if err != nil {
+		if ok0 {
+			t.Fatalf("AdapterLUID returned (%#x, %d, true) when AcquireOnGPU failed: %v", low0, high0, err)
+		}
+		t.Skip("no hardware GPU:", err)
+	}
+	defer lease.Release()
+	if !ok0 {
+		t.Fatal("AdapterLUID returned ok=false before AcquireOnGPU succeeded")
+	}
+
+	var dxgi, adapter uintptr
+	if hr := call(lease.Device, 0, uintptr(unsafe.Pointer(&iidIDXGIDevice)), uintptr(unsafe.Pointer(&dxgi))); int32(uint32(hr)) < 0 {
+		t.Fatalf("QueryInterface(IDXGIDevice): %#x", uint32(hr))
+	}
+	defer call(dxgi, 2)
+	const getAdapter = 7
+	if hr := call(dxgi, getAdapter, uintptr(unsafe.Pointer(&adapter))); int32(uint32(hr)) < 0 {
+		t.Fatalf("GetAdapter: %#x", uint32(hr))
+	}
+	defer call(adapter, 2)
+	want := adapterLUID(t, adapter)
+	wantLow, wantHigh := uint32(want), int32(want>>32)
+	if low0 != wantLow || high0 != wantHigh {
+		t.Fatalf("AdapterLUID() before AcquireOnGPU = (%#x, %d), want (%#x, %d)", low0, high0, wantLow, wantHigh)
+	}
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			low, high, ok := AdapterLUID()
+			if !ok || low != wantLow || high != wantHigh {
+				t.Errorf("concurrent AdapterLUID() = (%#x, %d, %v), want (%#x, %d, true)", low, high, ok, wantLow, wantHigh)
+			}
+		}()
+	}
+	wg.Wait()
+
+	// Invalidating the shared device must not leave a stale LUID behind.
+	lease.Invalidate()
+	low1, high1, ok1 := AdapterLUID()
+	if !ok1 || low1 != wantLow || high1 != wantHigh {
+		t.Fatalf("AdapterLUID() after Invalidate = (%#x, %d, %v), want (%#x, %d, true)", low1, high1, ok1, wantLow, wantHigh)
+	}
 }
 
 var (
