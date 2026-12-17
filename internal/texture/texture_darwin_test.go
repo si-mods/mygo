@@ -9,6 +9,7 @@ import (
 	"github.com/ebitengine/purego/objc"
 
 	"github.com/egoist/mygo/internal/scene"
+	"github.com/egoist/mygo/internal/wait"
 )
 
 // newSurface makes a w×h 32-bit BGRA IOSurface filled with b, g, r, a.
@@ -141,4 +142,86 @@ func TestPresentAndFrame(t *testing.T) {
 		t.Errorf("a window that no longer draws the texture was asked %d times, and %d windows watch it", asked, len(tex.s.watch))
 	}
 	purego.SyscallN(iosurface.release, red)
+}
+
+func cfRetainCount(t *testing.T, ref uintptr) int {
+	t.Helper()
+	cf, err := purego.Dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fn, err := purego.Dlsym(cf, "CFGetRetainCount")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, _, _ := purego.SyscallN(fn, ref)
+	return int(int64(n))
+}
+
+func writeSurface(s uintptr, w, h int, bgra [4]byte) {
+	purego.SyscallN(iosurfaceLock(), s, 0, 0)
+	base, _, _ := purego.SyscallN(iosurface.base, s)
+	stride, _, _ := purego.SyscallN(iosurface.bytesPerRow, s)
+	pix := unsafe.Slice(*(**byte)(unsafe.Pointer(&base)), int(stride)*h)
+	for y := range h {
+		for x := range w {
+			copy(pix[y*int(stride)+4*x:], bgra[:])
+		}
+	}
+	purego.SyscallN(iosurface.unlock, s, 0, 0)
+}
+
+// TestPresentRing3NoRetainOrUseLeak checks that rotating 3 IOSurfaceRefs
+// repeatedly through Present (retaining one reference per Present, as Present
+// takes ownership of it) bounds retain/use counts during rotation and releases
+// all references once the Texture is collected.
+func TestPresentRing3NoRetainOrUseLeak(t *testing.T) {
+	const w, h = 4, 4
+	var ring [3]uintptr
+	for i := range ring {
+		ring[i] = newSurface(t, w, h, [4]byte{})
+		defer purego.SyscallN(iosurface.release, ring[i])
+		if got := cfRetainCount(t, ring[i]); got != 1 {
+			t.Fatalf("ring[%d] initial retainCount = %d, want 1", i, got)
+		}
+		if got := useCount(t, ring[i]); got != 0 {
+			t.Fatalf("ring[%d] initial useCount = %d, want 0", i, got)
+		}
+	}
+
+	func() {
+		tex := New()
+		key := new(int)
+		for i := range 30 {
+			slot := i % len(ring)
+			s := ring[slot]
+			b, g, r, a := byte(10+i*7), byte(20+i*5), byte(240-i*4), byte(255)
+			writeSurface(s, w, h, [4]byte{b, g, r, a})
+			// Present takes ownership of one CF reference from the caller.
+			purego.SyscallN(iosurface.retain, s)
+			tex.Present(s)
+			img := tex.Frame(key, func() {})
+			if img == nil {
+				t.Fatalf("frame %d: nil image", i)
+			}
+			px := img.Pixels()
+			if len(px) != 4*w*h || px[0] != r || px[1] != g || px[2] != b || px[3] != a {
+				t.Fatalf("frame %d: pixel RGBA = (%d,%d,%d,%d), want (%d,%d,%d,%d)", i, px[0], px[1], px[2], px[3], r, g, b, a)
+			}
+			if rc := cfRetainCount(t, s); rc > 6 {
+				t.Fatalf("frame %d: retainCount = %d (leaking across rotation)", i, rc)
+			}
+		}
+		tex.Clear()
+	}()
+
+	wait.Until(t, "IOSurface references released after Texture GC", func() bool {
+		runtime.GC()
+		for _, s := range ring {
+			if cfRetainCount(t, s) != 1 || useCount(t, s) != 0 {
+				return false
+			}
+		}
+		return true
+	})
 }

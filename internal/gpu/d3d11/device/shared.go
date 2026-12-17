@@ -20,6 +20,9 @@ type Lease struct {
 type sharedHardware struct {
 	device, context uintptr
 	refs            int
+	luidLow         uint32
+	luidHigh        int32
+	hasLUID         bool
 }
 
 var hardwarePool struct {
@@ -61,11 +64,71 @@ func AcquireOnGPU() (*Lease, error) {
 			return nil, err
 		}
 		ProtectContext(dev)
-		d = &sharedHardware{device: dev, context: ctx}
+		low, high, hasLUID := deviceLUID(dev)
+		d = &sharedHardware{device: dev, context: ctx, luidLow: low, luidHigh: high, hasLUID: hasLUID}
 		hardwarePool.current = d
 	}
 	d.refs++
 	return &Lease{Device: d.device, Context: d.context, hardware: d}, nil
+}
+
+// AdapterLUID returns the DXGI adapter LUID (LowPart, HighPart) of the shared
+// hardware Direct3D 11 device, or probes the hardware GPU adapter if no shared
+// device is currently active. Returns (0, 0, false) if no hardware GPU device
+// is available. Safe from any goroutine.
+func AdapterLUID() (low uint32, high int32, ok bool) {
+	hardwarePool.Lock()
+	defer hardwarePool.Unlock()
+	d := hardwarePool.current
+	const getDeviceRemovedReason = 39 // ID3D11Device
+	if d != nil && int32(deviceCall(d.device, getDeviceRemovedReason)) < 0 {
+		hardwarePool.current, d = nil, nil
+	}
+	if d != nil {
+		return d.luidLow, d.luidHigh, d.hasLUID
+	}
+	dev, ctx, err := NewOnGPU()
+	if err != nil {
+		return 0, 0, false
+	}
+	low, high, ok = deviceLUID(dev)
+	const release = 2 // IUnknown
+	deviceCall(ctx, release)
+	deviceCall(dev, release)
+	return low, high, ok
+}
+
+func deviceLUID(dev uintptr) (low uint32, high int32, ok bool) {
+	if dev == 0 {
+		return 0, 0, false
+	}
+	iidIDXGIDevice := [16]byte{0xfa, 0x77, 0xec, 0x54, 0x77, 0x13, 0xe6, 0x44, 0x8c, 0x32, 0x88, 0xfd, 0x5f, 0x44, 0xc8, 0x4c}
+	const (
+		queryInterface = 0 // IUnknown
+		release        = 2 // IUnknown
+		getAdapter     = 7 // IDXGIDevice
+		getDesc        = 8 // IDXGIAdapter
+	)
+	var dxgiDev, adapter uintptr
+	if int32(deviceCall(dev, queryInterface, uintptr(unsafe.Pointer(&iidIDXGIDevice)), uintptr(unsafe.Pointer(&dxgiDev)))) < 0 || dxgiDev == 0 {
+		return 0, 0, false
+	}
+	defer deviceCall(dxgiDev, release)
+	if int32(deviceCall(dxgiDev, getAdapter, uintptr(unsafe.Pointer(&adapter)))) < 0 || adapter == 0 {
+		return 0, 0, false
+	}
+	defer deviceCall(adapter, release)
+	var desc struct { // DXGI_ADAPTER_DESC
+		description                 [128]uint16
+		vendor, device, subSys, rev uint32
+		video, system, shared       uintptr
+		luidLow                     uint32
+		luidHigh                    int32
+	}
+	if int32(deviceCall(adapter, getDesc, uintptr(unsafe.Pointer(&desc)))) < 0 {
+		return 0, 0, false
+	}
+	return desc.luidLow, desc.luidHigh, true
 }
 
 // Invalidate retires the hardware device after a borrower detects removal.

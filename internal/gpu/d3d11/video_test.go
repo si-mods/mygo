@@ -222,6 +222,168 @@ func TestDrawsNativeTextureDXGI(t *testing.T) {
 	}
 }
 
+// TestDrawsNativeTextureDXGIRing3 verifies that rotating a 3-slot ring of
+// DXGI_FORMAT_B8G8R8A8_UNORM shared textures (with MISC_SHARED_NTHANDLE and
+// MISC_SHARED_KEYEDMUTEX) on a producer device created for device.AdapterLUID()
+// draws every frame cleanly without leaking SRVs or shared handles in
+// r.video.shared across sweep intervals.
+func TestDrawsNativeTextureDXGIRing3(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	const w, h = 64, 64
+	r, err := New(hiddenWindow(t, w, h))
+	if err != nil {
+		t.Skip("no Direct3D 11:", err)
+	}
+	released := false
+	defer func() {
+		if !released {
+			r.Release()
+		}
+	}()
+
+	dev, ctx := newProducerDeviceOnLUID(t)
+	defer free(&dev)
+	defer free(&ctx)
+
+	type ringSlot struct {
+		tex    uintptr
+		mutex  uintptr
+		handle uintptr
+		shared *nativetex.SharedTexture
+	}
+	var ring [3]ringSlot
+	for i := range ring {
+		tex, mutex, handle := createSharedSlot(t, dev, w, h)
+		defer free(&tex)
+		defer free(&mutex)
+		defer syscall.CloseHandle(syscall.Handle(handle))
+		ring[i] = ringSlot{
+			tex:    tex,
+			mutex:  mutex,
+			handle: handle,
+			shared: nativetex.Share(handle),
+		}
+	}
+
+	ntex := nativetex.New()
+	key := new(int)
+	pix := make([]byte, w*h*4)
+	for frame := range 270 {
+		slot := &ring[frame%len(ring)]
+		bVal := byte(16 + (frame*29)%220)
+		gVal := byte(32 + (frame*53)%200)
+		rVal := byte(48 + (frame*79)%190)
+		for i := 0; i < len(pix); i += 4 {
+			pix[i], pix[i+1], pix[i+2], pix[i+3] = bVal, gVal, rVal, 0xff
+		}
+		if hr := call(slot.mutex, keyedAcquireSync, 0, 1000); failed(hr) || hr == waitTimeout {
+			t.Fatalf("frame %d: producer AcquireSync failed: %#x", frame, uint32(hr))
+		}
+		call(ctx, ctxUpdateSubresource, slot.tex, 0, 0, uintptr(unsafe.Pointer(&pix[0])), uintptr(4*w), 0)
+		call(slot.mutex, keyedReleaseSync, 0)
+		call(ctx, ctxFlush)
+
+		ntex.PresentDXGI(slot.shared, w, h, nil)
+		img := ntex.Frame(key, func() {})
+		if img == nil {
+			t.Fatalf("frame %d: expected non-nil frame", frame)
+		}
+		s := &scene.Scene{
+			Width:  w,
+			Height: h,
+			Clear:  scene.Color{R: 0, G: 0, B: 0, A: 255},
+			Ops: []scene.Op{{
+				Kind:  scene.OpImage,
+				Rect:  scene.Rect{W: w, H: h},
+				Image: img,
+				Src:   scene.Rect{W: w, H: h},
+			}},
+		}
+		if err := r.draw(s); err != nil {
+			t.Fatalf("frame %d: draw: %v", frame, err)
+		}
+		if r.frame-r.swept >= sweepEvery {
+			r.swept = r.frame
+			r.sweep()
+		}
+		out, stride := r.readBack(t)
+		off := (h/2)*stride + (w/2)*4
+		if absDiff(out[off], bVal) > 2 || absDiff(out[off+1], gVal) > 2 || absDiff(out[off+2], rVal) > 2 || out[off+3] != 0xff {
+			t.Fatalf("frame %d: pixel BGRA=(%#x,%#x,%#x,%#x), want (%#x,%#x,%#x,0xff)",
+				frame, out[off], out[off+1], out[off+2], out[off+3], bVal, gVal, rVal)
+		}
+		wantOpened := min(frame+1, len(ring))
+		if len(r.video.shared) != wantOpened {
+			t.Fatalf("frame %d: renderer opened %d shared textures, want %d", frame, len(r.video.shared), wantOpened)
+		}
+		if len(r.video.acquired) != 0 {
+			t.Fatalf("frame %d: renderer left %d keyed mutexes acquired", frame, len(r.video.acquired))
+		}
+	}
+
+	r.Release()
+	released = true
+	if len(r.video.shared) != 0 {
+		t.Fatalf("renderer kept %d shared textures after Release", len(r.video.shared))
+	}
+}
+
+func newProducerDeviceOnLUID(t *testing.T) (dev, ctx uintptr) {
+	t.Helper()
+	low, high, ok := device.AdapterLUID()
+	if !ok {
+		d, c, _, err := device.New()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d, c
+	}
+	dxgi := syscall.NewLazyDLL(device.SystemDir() + `\dxgi.dll`)
+	d3d := syscall.NewLazyDLL(device.SystemDir() + `\d3d11.dll`)
+	var factory uintptr
+	iidIDXGIFactory1 := guid{0x770aae78, 0xf26f, 0x4dba, [8]byte{0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87}}
+	if hr, _, _ := dxgi.NewProc("CreateDXGIFactory1").Call(uintptr(unsafe.Pointer(&iidIDXGIFactory1)), uintptr(unsafe.Pointer(&factory))); failed(hr) {
+		t.Fatalf("CreateDXGIFactory1: %#x", uint32(hr))
+	}
+	defer free(&factory)
+	const enumAdapters1, getDesc = 12, 8
+	var matched uintptr
+	for i := uintptr(0); ; i++ {
+		var adapter uintptr
+		if failed(call(factory, enumAdapters1, i, uintptr(unsafe.Pointer(&adapter)))) {
+			break
+		}
+		var desc struct {
+			description                 [128]uint16
+			vendor, device, subSys, rev uint32
+			video, system, shared       uintptr
+			luidLow                     uint32
+			luidHigh                    int32
+		}
+		okDesc := !failed(call(adapter, getDesc, uintptr(unsafe.Pointer(&desc))))
+		if okDesc && desc.luidLow == low && desc.luidHigh == high {
+			matched = adapter
+			break
+		}
+		free(&adapter)
+	}
+	if matched == 0 {
+		t.Fatalf("no DXGI adapter matched AdapterLUID (%#x, %d)", low, high)
+	}
+	defer free(&matched)
+	levels := []uint32{0xb000, 0xa100, 0xa000}
+	var level uint32
+	const bgraSupport = 0x20
+	if hr, _, _ := d3d.NewProc("D3D11CreateDevice").Call(matched, 0, 0, bgraSupport,
+		uintptr(unsafe.Pointer(&levels[0])), uintptr(len(levels)), 7,
+		uintptr(unsafe.Pointer(&dev)), uintptr(unsafe.Pointer(&level)), uintptr(unsafe.Pointer(&ctx))); failed(hr) {
+		t.Fatalf("D3D11CreateDevice on matched adapter: %#x", uint32(hr))
+	}
+	return dev, ctx
+}
+
 func absDiff(a, b byte) byte {
 	if a > b {
 		return a - b
@@ -232,6 +394,19 @@ func absDiff(a, b byte) byte {
 // newSharedTexture returns the NT handle of a w×h texture in BGRA of dev with
 // a keyed mutex, holding pix, which dev wrote under the mutex.
 func newSharedTexture(t *testing.T, dev, ctx uintptr, w, h int, pix []byte) uintptr {
+	t.Helper()
+	tex, mutex, handle := createSharedSlot(t, dev, w, h)
+	defer free(&tex)
+	defer free(&mutex)
+	call(mutex, keyedAcquireSync, 0, 1000)
+	call(ctx, ctxUpdateSubresource, tex, 0, 0, uintptr(unsafe.Pointer(&pix[0])), uintptr(4*w), 0)
+	call(mutex, keyedReleaseSync, 0)
+	call(ctx, ctxFlush)
+	return handle
+}
+
+func createSharedSlot(t *testing.T, dev uintptr, w, h int) (tex, mutex, handle uintptr) {
+	t.Helper()
 	const (
 		miscSharedKeyedMutex = 0x100
 		miscSharedNTHandle   = 0x800
@@ -242,26 +417,24 @@ func newSharedTexture(t *testing.T, dev, ctx uintptr, w, h int, pix []byte) uint
 	iidIDXGIResource1 := guid{0x30961379, 0x4609, 0x4a41, [8]byte{0x99, 0x8e, 0x54, 0xfe, 0x56, 0x7e, 0xe0, 0xc1}}
 	desc := texture2DDesc{Width: uint32(w), Height: uint32(h), MipLevels: 1, ArraySize: 1, Format: formatB8G8R8A8Unorm, SampleCount: 1,
 		Usage: usageDefault, BindFlags: bindShaderResource, MiscFlags: miscSharedKeyedMutex | miscSharedNTHandle}
-	var tex, mutex, res uintptr
+	var res uintptr
 	if hr := call(dev, devCreateTexture2D, uintptr(unsafe.Pointer(&desc)), 0, uintptr(unsafe.Pointer(&tex))); failed(hr) {
 		t.Fatalf("cannot create a shared texture: %#x", uint32(hr))
 	}
-	defer free(&tex)
 	if failed(call(tex, 0, uintptr(unsafe.Pointer(&iidIDXGIKeyedMutex)), uintptr(unsafe.Pointer(&mutex)))) {
+		free(&tex)
 		t.Fatal("no keyed mutex")
 	}
-	defer free(&mutex)
-	call(mutex, keyedAcquireSync, 0, 1000)
-	call(ctx, ctxUpdateSubresource, tex, 0, 0, uintptr(unsafe.Pointer(&pix[0])), uintptr(4*w), 0)
-	call(mutex, keyedReleaseSync, 0)
-	call(ctx, ctxFlush)
 	if failed(call(tex, 0, uintptr(unsafe.Pointer(&iidIDXGIResource1)), uintptr(unsafe.Pointer(&res)))) {
+		free(&mutex)
+		free(&tex)
 		t.Fatal("no IDXGIResource1")
 	}
 	defer free(&res)
-	var handle uintptr
 	if hr := call(res, createSharedHandle, 0, sharedRead|sharedWrite, 0, uintptr(unsafe.Pointer(&handle))); failed(hr) {
+		free(&mutex)
+		free(&tex)
 		t.Fatalf("cannot share the texture: %#x", uint32(hr))
 	}
-	return handle
+	return tex, mutex, handle
 }

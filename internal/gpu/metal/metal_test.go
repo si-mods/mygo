@@ -9,15 +9,20 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 	"unsafe"
 
+	"github.com/ebitengine/purego"
+
 	"github.com/egoist/mygo/internal/gpu"
 	"github.com/egoist/mygo/internal/gpu/gputest"
 	"github.com/egoist/mygo/internal/scene"
+	nativetex "github.com/egoist/mygo/internal/texture"
+	"github.com/egoist/mygo/internal/wait"
 )
 
 // unavailable ends a test for which Metal cannot be used: it skips it, or, where
@@ -1511,4 +1516,142 @@ func TestGPUSourceFallsBackToPixels(t *testing.T) {
 	if r, b := center(); r < 200 || b > 50 {
 		t.Fatalf("the pixels draw red %d blue %d, not red", r, b)
 	}
+}
+
+// TestGPUSourceRing3IOSurfaceNoLeak rotates 3 IOSurfaceRefs repeatedly through
+// native.Texture.Present and the Metal renderer (gpuTexture), verifying that
+// each frame samples the expected surface without leaking IOSurface retain/use
+// counts or MTLTexture objects.
+func TestGPUSourceRing3IOSurfaceNoLeak(t *testing.T) {
+	cf, err := purego.Dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	io, err := purego.Dlopen("/System/Library/Frameworks/IOSurface.framework/IOSurface", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sym := func(lib uintptr, name string) uintptr {
+		p, err := purego.Dlsym(lib, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	cfRetain := sym(cf, "CFRetain")
+	cfRelease := sym(cf, "CFRelease")
+	cfGetRetainCount := sym(cf, "CFGetRetainCount")
+	cfNumberCreate := sym(cf, "CFNumberCreate")
+	cfDictCreate := sym(cf, "CFDictionaryCreate")
+	cfKeyCB := sym(cf, "kCFTypeDictionaryKeyCallBacks")
+	cfValCB := sym(cf, "kCFTypeDictionaryValueCallBacks")
+	ioCreate := sym(io, "IOSurfaceCreate")
+	ioLock := sym(io, "IOSurfaceLock")
+	ioUnlock := sym(io, "IOSurfaceUnlock")
+	ioBase := sym(io, "IOSurfaceGetBaseAddress")
+	ioStride := sym(io, "IOSurfaceGetBytesPerRow")
+	ioUseCount := sym(io, "IOSurfaceGetUseCount")
+
+	keySym := func(name string) uintptr {
+		p := sym(io, name)
+		return **(**uintptr)(unsafe.Pointer(&p))
+	}
+	number := func(v int32) uintptr {
+		const kCFNumberSInt32Type = 3
+		n, _, _ := purego.SyscallN(cfNumberCreate, 0, kCFNumberSInt32Type, uintptr(unsafe.Pointer(&v)))
+		return n
+	}
+
+	const w, h = 8, 8
+	const pixelFormatBGRA = 0x42475241
+	var ring [3]uintptr
+	for i := range ring {
+		keys := []uintptr{keySym("kIOSurfaceWidth"), keySym("kIOSurfaceHeight"), keySym("kIOSurfaceBytesPerElement"), keySym("kIOSurfacePixelFormat")}
+		vals := []uintptr{number(w), number(h), number(4), number(pixelFormatBGRA)}
+		dict, _, _ := purego.SyscallN(cfDictCreate, 0, uintptr(unsafe.Pointer(&keys[0])), uintptr(unsafe.Pointer(&vals[0])), uintptr(len(keys)), cfKeyCB, cfValCB)
+		runtime.KeepAlive(keys)
+		runtime.KeepAlive(vals)
+		s, _, _ := purego.SyscallN(ioCreate, dict)
+		purego.SyscallN(cfRelease, dict)
+		for _, v := range vals {
+			purego.SyscallN(cfRelease, v)
+		}
+		if s == 0 {
+			t.Fatal("IOSurfaceCreate failed")
+		}
+		ring[i] = s
+		defer purego.SyscallN(cfRelease, s)
+	}
+
+	func() {
+		r, err := newRenderer()
+		if err != nil {
+			unavailable(t, err)
+		}
+		defer r.Release()
+
+		tex := nativetex.New()
+		key := new(int)
+		sc := &scene.Scene{Width: w, Height: h, Scale: 1, Clear: scene.Color{A: 255}}
+
+		for i := range 30 {
+			slot := i % len(ring)
+			surf := ring[slot]
+			bVal := byte(20 + (i*31)%200)
+			gVal := byte(40 + (i*53)%200)
+			rVal := byte(60 + (i*71)%180)
+			bgra := [4]byte{bVal, gVal, rVal, 255}
+
+			purego.SyscallN(ioLock, surf, 0, 0)
+			base, _, _ := purego.SyscallN(ioBase, surf)
+			stride, _, _ := purego.SyscallN(ioStride, surf)
+			pix := unsafe.Slice(*(**byte)(unsafe.Pointer(&base)), int(stride)*h)
+			for y := range h {
+				for x := range w {
+					copy(pix[y*int(stride)+4*x:], bgra[:])
+				}
+			}
+			purego.SyscallN(ioUnlock, surf, 0, 0)
+
+			// Present takes ownership of one CF reference from the caller.
+			purego.SyscallN(cfRetain, surf)
+			tex.Present(surf)
+			img := tex.Frame(key, func() {})
+			if img == nil {
+				t.Fatalf("frame %d: nil image", i)
+			}
+			sc.Ops = []scene.Op{{Kind: scene.OpImage, Rect: scene.Rect{W: w, H: h}, Image: img, Src: scene.Rect{W: w, H: h}, Opacity: 1}}
+			out, err := r.renderOffscreen(sc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			off := 4 * ((h/2)*w + w/2)
+			if absDiff(out[off], bVal) > 2 || absDiff(out[off+1], gVal) > 2 || absDiff(out[off+2], rVal) > 2 || out[off+3] != 255 {
+				t.Fatalf("frame %d: rendered BGRA = (%d,%d,%d,%d), want (%d,%d,%d,255)", i, out[off], out[off+1], out[off+2], out[off+3], bVal, gVal, rVal)
+			}
+			if rc, _, _ := purego.SyscallN(cfGetRetainCount, surf); int(int64(rc)) > 8 {
+				t.Fatalf("frame %d: IOSurface retainCount = %d (leaking across rotation)", i, int(int64(rc)))
+			}
+		}
+		tex.Clear()
+	}()
+
+	wait.Until(t, "IOSurface retain/use counts return to baseline", func() bool {
+		runtime.GC()
+		for _, surf := range ring {
+			rc, _, _ := purego.SyscallN(cfGetRetainCount, surf)
+			uc, _, _ := purego.SyscallN(ioUseCount, surf)
+			if int(int64(rc)) != 1 || int(int32(uc)) != 0 {
+				return false
+			}
+		}
+		return true
+	})
+}
+
+func absDiff(a, b byte) byte {
+	if a > b {
+		return a - b
+	}
+	return b - a
 }
