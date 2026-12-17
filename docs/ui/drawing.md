@@ -235,6 +235,18 @@ on the CPU: `b.UpdateYUV(&ui.YUVImage{Format: ui.NV12, Width: w, Height: h,
 Matrix: ui.BT709, Planes: …, Strides: …})` (or `ui.I420`, `ui.BT601`,
 `ui.BT2020`, `FullRange`) has the GPU convert them as it draws.
 
+A remote desktop's H.264 updates regions of its screen, as RDP's graphics
+pipeline does: `b.UpdateVideo(&ui.VideoUpdate{Mode: ui.VideoAVC444v1,
+Width: w, Height: h, Main: …, Aux: …, Matrix: ui.BT709, FullRange: true,
+Rects: …})` draws a frame's rects into the bitmap, which keeps its pixels
+elsewhere: a 4:2:0 picture (`ui.VideoYUV420`), or AVC444's pair of them
+combined into full chroma (`ui.VideoAVC444v1`, `ui.VideoAVC444v2`). On
+macOS the pictures are VideoToolbox's `CVPixelBuffer`s
+(`VideoPicture.PixelBuffer`), which Metal reads without a copy and draws
+into a texture the bitmap's pixels stay in, the CPU doing no work on them;
+elsewhere they are planes in memory (`VideoPicture.Planes`), which the
+CPU converts.
+
 ## Transforms
 
 `p.Transform(m, fn)` transforms everything `fn` paints (fills, borders,

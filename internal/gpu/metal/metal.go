@@ -146,6 +146,7 @@ var (
 	cfRunLoopGetMain              uintptr
 	cfRunLoopTimerInvalidate      uintptr
 	cfRelease                     uintptr
+	cfRetain                      uintptr
 	commonModes                   uintptr
 	trimCallback                  uintptr
 	trimTimers                    = map[uintptr]*Renderer{}
@@ -204,6 +205,7 @@ func load() error {
 		cfRunLoopGetMain = sym(cf, "CFRunLoopGetMain")
 		cfRunLoopTimerInvalidate = sym(cf, "CFRunLoopTimerInvalidate")
 		cfRelease = sym(cf, "CFRelease")
+		cfRetain = sym(cf, "CFRetain")
 		modes := sym(cf, "kCFRunLoopCommonModes")
 		// Methods returning structs larger than 16 bytes use another entry
 		// point on amd64.
@@ -364,6 +366,12 @@ type texture struct {
 	// gpu marks an image's texture that its GPUSource gave, which shows
 	// memory of its own (an IOSurface): never one to upload pixels into.
 	gpu bool
+	// video marks the texture of an image that video draws into
+	// (scene.Video), which holds its pixels, kept while owner is, and
+	// drawn up to the update videoSeq (see video.go).
+	video    bool
+	owner    weak.Pointer[scene.Image]
+	videoSeq uint64
 }
 
 // drawState is what drawing scenes into a target keeps from frame to
@@ -1081,6 +1089,14 @@ func (r *Renderer) imageTexture(img *scene.Image) uintptr {
 		}
 		// None for Metal: its pixels, as any image's.
 	}
+	if img.Video != nil && r.video.pipe != 0 {
+		// Drawn before the frame (drawVideo).
+		if t := r.images[img.ID()]; t != nil && t.video {
+			t.lastFrame = r.frame
+			return t.tex
+		}
+		return 0
+	}
 	if s := img.Surface; s != nil && (s.Native != 0 || s.Format == scene.SurfaceNV12 && s.Planes[1].Pix != nil) {
 		return r.surfaceTexture(img, s)
 	}
@@ -1236,7 +1252,12 @@ func (r *Renderer) prepare(s *scene.Scene) (cb id, built *scene.Scene, err error
 			return 0, nil, err
 		}
 	}
-	// Canvases first, into textures of their own, which the frame samples.
+	// Frames of video first, into the textures of the images they draw
+	// into, which the frame samples (and a canvas, as it draws).
+	if drawVideos != nil {
+		s.EachVideo(func(img *scene.Image) { drawVideos(r, cb, img) })
+	}
+	// Canvases next, into textures of their own, which the frame samples.
 	s.EachCanvas(func(c *scene.Image) {
 		if err == nil {
 			err = r.drawCanvas(cb, c)
@@ -1296,6 +1317,9 @@ func (r *Renderer) drawCanvas(cb id, c *scene.Image) error {
 	}
 	cs := c.Scene
 	cs.Width, cs.Height = c.W, c.H
+	if drawVideos != nil {
+		cs.EachVideo(func(img *scene.Image) { drawVideos(r, cb, img) })
+	}
 	// A canvas that keeps its glyphs (scene.Scene.Own) draws them from
 	// atlases of its own, in textures made for this drawing, which the
 	// command buffer keeps until the frame is drawn.
@@ -2036,10 +2060,13 @@ func (r *Renderer) fit(w, h int, scale float64) (changed bool) {
 
 // releaseTextures frees what the GPU's frames use, once the window is
 // idle. The next frame makes them again, uploading the atlases whole.
-func (r *Renderer) releaseTextures() {
+func (r *Renderer) releaseTextures(keepVideo bool) {
 	release(&r.mask.tex)
 	release(&r.color.tex)
 	for key, t := range r.images {
+		if keepVideo && t.video && t.owner.Value() != nil {
+			continue // the only copy of its pixels
+		}
 		r.dropTexture(t)
 		delete(r.images, key)
 	}
@@ -2196,7 +2223,7 @@ func (r *Renderer) trim() {
 	r.pre.drain()
 	pool(func() {
 		r.waitLast()
-		r.releaseTextures()
+		r.releaseTextures(true)
 		r.ages.Reset()
 		r.diff.Release()
 		tx := class("CATransaction")
@@ -2265,7 +2292,7 @@ func (r *Renderer) Release() {
 			send(tx, "commit")
 			release(&r.layer)
 		}
-		r.releaseTextures()
+		r.releaseTextures(false)
 		r.releaseVideo()
 		r.ages.Reset()
 		release(&r.empty)
@@ -2322,6 +2349,9 @@ func (r *Renderer) sweepIfDue() {
 // those of canvases gone, or transient and not drawn this frame.
 func (r *Renderer) sweep() {
 	for key, t := range r.images {
+		if t.video && t.owner.Value() != nil {
+			continue // the only copy of its pixels
+		}
 		if r.frame-t.lastFrame > 240 {
 			r.dropTexture(t)
 			delete(r.images, key)

@@ -156,7 +156,7 @@ func decodeImage(data []byte) (*scene.Image, error) {
 // changed has nothing else to make them from and keeps them. Call it once
 // the bitmap has shown, on the main thread, as drawing does.
 func (b *Bitmap) ReleasePixels() {
-	if b.img.Scene != nil || b.img.Surface != nil {
+	if b.img.Scene != nil || b.img.Surface != nil || b.img.Video != nil {
 		return
 	}
 	if b.remake == nil {
@@ -222,9 +222,9 @@ func (b *Bitmap) keepPixels() {
 // sampling a bitmap far larger than it shows sees only some of its
 // pixels, which shimmer, where a level averages them all.
 func (b *Bitmap) smaller(shrink float32) *scene.Image {
-	if b.img.Scene != nil || b.img.Surface != nil || shrink < 2 {
+	if b.img.Scene != nil || b.img.Surface != nil || b.img.Video != nil || shrink < 2 {
 		// A layer's, whose pixels the GPU keeps, or a frame of video,
-		// where its decoder left it.
+		// where its decoder left it, or the pixels video draws into.
 		return b.img
 	}
 	k := int(math.Log2(float64(shrink))) // halvings that stay as large
