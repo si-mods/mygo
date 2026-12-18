@@ -62,6 +62,22 @@ func onGPU(t testing.TB, on bool) {
 	t.Cleanup(func() { videoOnGPU = saved })
 }
 
+// stubSharedHandles has shared handles be synthetic numbers whose duplicates
+// held counts, so tests never pass fake handles to Win32 handle APIs.
+func stubSharedHandles(t testing.TB, held map[uintptr]int) {
+	retain, rel := retainSharedHandle, releaseSharedHandle
+	retainSharedHandle = func(h uintptr) uintptr {
+		held[h]++
+		return h
+	}
+	releaseSharedHandle = func(h uintptr) {
+		if held[h]--; held[h] == 0 {
+			delete(held, h)
+		}
+	}
+	t.Cleanup(func() { retainSharedHandle, releaseSharedHandle = retain, rel })
+}
+
 // TestBitmapUpdateVideo draws frames of each mode into rects of a bitmap,
 // two of them before a frame of the window, and checks the window shows
 // what the CPU reference draws, the bitmap's pixels elsewhere kept: where
@@ -213,6 +229,8 @@ func TestBitmapUpdateVideoSharedRestoreDoesNotEvict(t *testing.T) {
 		t.Skip("SharedHandle is Windows's")
 	}
 	onGPU(t, true)
+	held := map[uintptr]int{}
+	stubSharedHandles(t, held)
 	rng := rand.New(rand.NewPCG(13, 14))
 	const w, h = 16, 12
 
@@ -260,6 +278,9 @@ func TestBitmapUpdateVideoSharedRestoreDoesNotEvict(t *testing.T) {
 		t.Fatalf("after GPU drew 2: len=%d firstSeq=%d, want 3, 3",
 			len(bm.img.Video.Updates), bm.img.Video.Updates[0].Seq)
 	}
+	if held[101] != 0 || held[102] != 0 || held[103] != 1 || held[104] != 1 {
+		t.Fatalf("after GPU drew 2: held=%v, want only 103 and 104", held)
+	}
 
 	// An earlier CPU update followed by a SharedHandle update advances cpu only to the CPU update.
 	bm2 := NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1)))
@@ -282,6 +303,11 @@ func TestBitmapUpdateVideoSharedRestoreDoesNotEvict(t *testing.T) {
 	if len(bm2.img.Video.Updates) != 2 || bm2.img.Video.Updates[0].Seq != 2 || bm2.img.Video.Updates[1].Seq != 3 {
 		t.Fatalf("after [CPU, SharedHandle] restore: len=%d first=%d last=%d, want 2, 2, 3",
 			len(bm2.img.Video.Updates), bm2.img.Video.Updates[0].Seq, bm2.img.Video.Updates[len(bm2.img.Video.Updates)-1].Seq)
+	}
+	bm.Update(image.NewRGBA(image.Rect(0, 0, w, h)))
+	bm2.Update(image.NewRGBA(image.Rect(0, 0, w, h)))
+	if len(held) != 0 {
+		t.Fatalf("shared handles still held after Update: %v", held)
 	}
 }
 
@@ -331,9 +357,11 @@ func TestBitmapUpdateVideoChecks(t *testing.T) {
 	u = &VideoUpdate{Mode: VideoAYUV444, Width: 8, Height: 8, Main: VideoPicture{Planes: randomYUV(rng, AYUV, 8, 8)}}
 	NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1))).UpdateVideo(u)
 	if runtime.GOOS == "windows" {
+		held := map[uintptr]int{}
+		stubSharedHandles(t, held)
 		bm := NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1)))
 		bm.UpdateVideo(&VideoUpdate{Mode: VideoAYUV444, Width: 8, Height: 8, Main: VideoPicture{SharedHandle: 123, SharedID: 1, Width: 8, Height: 8}})
-		if len(bm.img.Video.Updates) != 1 || bm.img.Video.Updates[0].Main.Surface.Native != 123 || bm.img.Video.Updates[0].Main.Surface.Format != scene.SurfaceAYUV {
+		if len(bm.img.Video.Updates) != 1 || bm.img.Video.Updates[0].Main.Surface.Native != 123 || !bm.img.Video.Updates[0].Main.Surface.Shared || bm.img.Video.Updates[0].Main.Surface.Format != scene.SurfaceAYUV {
 			t.Fatalf("Windows shared AYUV picture = %+v", bm.img.Video.Updates[0].Main)
 		}
 		func() {
@@ -344,6 +372,10 @@ func TestBitmapUpdateVideoChecks(t *testing.T) {
 			}()
 			bm.UpdateVideo(&VideoUpdate{Mode: VideoYUV420, Width: 8, Height: 8, Main: VideoPicture{SharedHandle: 123, Width: 0, Height: 8}})
 		}()
+		bm.Update(image.NewRGBA(image.Rect(0, 0, 8, 8)))
+		if len(held) != 0 {
+			t.Fatalf("shared handles still held after Update: %v", held)
+		}
 	}
 }
 

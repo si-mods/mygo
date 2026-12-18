@@ -44,8 +44,12 @@ type VideoPicture struct {
 	// SharedHandle, on Windows, is a DXGI NT shared handle of an
 	// ID3D11Texture2D with an IDXGIKeyedMutex (in DXGI_FORMAT_NV12 for
 	// VideoYUV420 and AVC444, or DXGI_FORMAT_AYUV or R8G8B8A8_UNORM for
-	// VideoAYUV444). SharedID identifies the handle uniquely among shared
-	// textures in the process. Both are 0 on other systems.
+	// VideoAYUV444). UpdateVideo duplicates the handle until the GPU
+	// draws the frame or the bitmap drops it, so the caller may close its
+	// own handle as soon as UpdateVideo returns, while synchronizing writes
+	// to the texture via IDXGIKeyedMutex. SharedID identifies the handle
+	// uniquely among shared textures in the process. Both are 0 on other
+	// systems.
 	SharedHandle uintptr
 	SharedID     uint64
 	// Width and Height are the PixelBuffer's or SharedHandle's size in
@@ -215,11 +219,21 @@ func (b *Bitmap) UpdateVideo(f *VideoUpdate) {
 	}
 	clear(video.Updates[n:])
 	video.Updates = video.Updates[:n]
-	v.seq++
-	u := &scene.VideoUpdate{Seq: v.seq, Mode: mode, Matrix: matrix, Main: v.picture(&f.Main, mode), Rects: clipped}
-	if aux {
-		u.Aux = v.picture(&f.Aux, mode)
+	main, ok := v.picture(&f.Main, mode)
+	if !ok {
+		return
 	}
+	u := &scene.VideoUpdate{Mode: mode, Matrix: matrix, Main: main, Rects: clipped}
+	if aux {
+		auxp, ok := v.picture(&f.Aux, mode)
+		if !ok {
+			v.release(u)
+			return
+		}
+		u.Aux = auxp
+	}
+	v.seq++
+	u.Seq = v.seq
 	video.Updates = append(video.Updates, u)
 	if len(video.Updates) > maxVideoUpdates {
 		video.Updates = v.compact(video.Updates)
@@ -319,19 +333,24 @@ func (v *bitmapVideo) rgba(w, h int) *image.RGBA {
 	return &image.RGBA{Pix: v.pix, Stride: 4 * w, Rect: image.Rect(0, 0, w, h)}
 }
 
-// picture returns p for renderers: its pixel buffer, retained, its shared
-// DXGI handle, or its planes copied.
-func (v *bitmapVideo) picture(p *VideoPicture, mode scene.VideoMode) scene.VideoPicture {
+// picture returns p for renderers: its pixel buffer retained, its shared
+// DXGI handle duplicated, or its planes copied. It returns false when
+// duplicating a shared handle fails.
+func (v *bitmapVideo) picture(p *VideoPicture, mode scene.VideoMode) (scene.VideoPicture, bool) {
 	if p.PixelBuffer != 0 {
 		retainPixelBuffer(p.PixelBuffer)
-		return scene.VideoPicture{Surface: scene.Surface{Format: scene.SurfaceNV12, Native: p.PixelBuffer}, W: p.Width, H: p.Height}
+		return scene.VideoPicture{Surface: scene.Surface{Format: scene.SurfaceNV12, Native: p.PixelBuffer}, W: p.Width, H: p.Height}, true
 	}
 	if p.SharedHandle != 0 {
+		dup := retainSharedHandle(p.SharedHandle)
+		if dup == 0 {
+			return scene.VideoPicture{}, false
+		}
 		format := scene.SurfaceNV12
 		if mode == scene.VideoAYUV444 {
 			format = scene.SurfaceAYUV
 		}
-		return scene.VideoPicture{Surface: scene.Surface{Format: format, Native: p.SharedHandle, NativeID: p.SharedID}, W: p.Width, H: p.Height}
+		return scene.VideoPicture{Surface: scene.Surface{Format: format, Native: dup, NativeID: p.SharedID, Shared: true}, W: p.Width, H: p.Height}, true
 	}
 	img := p.Planes
 	w, h := img.Width, img.Height
@@ -341,7 +360,7 @@ func (v *bitmapVideo) picture(p *VideoPicture, mode scene.VideoMode) scene.Video
 			copy(pix[4*w*y:][:4*w], img.Planes[0][y*img.Strides[0]:][:4*w])
 		}
 		s := scene.Surface{Format: scene.SurfaceAYUV, Planes: [2]scene.Plane{{Pix: pix, Stride: 4 * w}}}
-		return scene.VideoPicture{Surface: s, W: w, H: h}
+		return scene.VideoPicture{Surface: s, W: w, H: h}, true
 	}
 	cw, ch := (w+1)/2, (h+1)/2
 	luma, chroma := v.buffer(w*h), v.buffer(2*cw*ch)
@@ -357,7 +376,7 @@ func (v *bitmapVideo) picture(p *VideoPicture, mode scene.VideoMode) scene.Video
 		}
 	}
 	s := scene.Surface{Format: scene.SurfaceNV12, Planes: [2]scene.Plane{{Pix: luma, Stride: w}, {Pix: chroma, Stride: 2 * cw}}}
-	return scene.VideoPicture{Surface: s, W: w, H: h}
+	return scene.VideoPicture{Surface: s, W: w, H: h}, true
 }
 
 // buffer returns n bytes, of a spare buffer where one is large enough.
@@ -371,12 +390,22 @@ func (v *bitmapVideo) buffer(n int) []byte {
 	return make([]byte, n)
 }
 
-// release lets go of an update's pictures: a pixel buffer's reference,
-// planes for reuse.
+// releaseNative releases a retained pixel buffer or closes a duplicated
+// shared handle.
+func releaseNative(s *scene.Surface) {
+	if s.Shared {
+		releaseSharedHandle(s.Native)
+	} else {
+		releasePixelBuffer(s.Native)
+	}
+}
+
+// release lets go of an update's pictures: a pixel buffer's reference, a
+// shared handle's duplicate, or planes for reuse.
 func (v *bitmapVideo) release(u *scene.VideoUpdate) {
 	for _, p := range [2]*scene.VideoPicture{&u.Main, &u.Aux} {
 		if p.Surface.Native != 0 {
-			releasePixelBuffer(p.Surface.Native)
+			releaseNative(&p.Surface)
 		} else if len(v.spare) < 4 {
 			for _, pl := range p.Surface.Planes {
 				if pl.Pix != nil {
@@ -388,14 +417,15 @@ func (v *bitmapVideo) release(u *scene.VideoUpdate) {
 	}
 }
 
-// releaseUpdates lets go of the pixel buffers of updates no renderer drew
-// when their image went.
+// releaseUpdates lets go of the pixel buffers and shared handles of updates
+// no renderer drew when their image went.
 func releaseUpdates(video *scene.Video) {
 	for _, u := range video.Updates {
 		for _, p := range [2]*scene.VideoPicture{&u.Main, &u.Aux} {
 			if p.Surface.Native != 0 {
-				releasePixelBuffer(p.Surface.Native)
+				releaseNative(&p.Surface)
 				p.Surface.Native = 0
+				p.Surface.Shared = false
 			}
 		}
 	}
@@ -503,6 +533,9 @@ func (v *bitmapVideo) restore(img *scene.Image) []byte {
 // buffer locked until unlock.
 func cpuPicture(p *scene.VideoPicture) (pic yuvvideo.Picture, unlock func()) {
 	if p.Surface.Native != 0 {
+		if p.Surface.Shared {
+			return yuvvideo.Picture{}, func() {}
+		}
 		return lockPixelBuffer(p.Surface.Native, p.W, p.H)
 	}
 	if p.Surface.Planes[0].Pix == nil {

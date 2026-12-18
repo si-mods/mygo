@@ -13,10 +13,12 @@ var (
 	checkSharedHandle = func(*VideoPicture) {
 		panic("ui: a VideoPicture's SharedHandle is Windows's")
 	}
-	enableVideo        = func() {}
-	retainPixelBuffer  = func(uintptr) {}
-	releasePixelBuffer = func(uintptr) {}
-	lockPixelBuffer    = func(uintptr, int, int) (yuvvideo.Picture, func()) {
+	enableVideo         = func() {}
+	retainPixelBuffer   = func(uintptr) {}
+	releasePixelBuffer  = func(uintptr) {}
+	retainSharedHandle  = func(uintptr) uintptr { return 0 }
+	releaseSharedHandle = func(uintptr) {}
+	lockPixelBuffer     = func(uintptr, int, int) (yuvvideo.Picture, func()) {
 		return yuvvideo.Picture{}, func() {}
 	}
 )

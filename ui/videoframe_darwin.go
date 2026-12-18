@@ -91,9 +91,13 @@ func checkPixelBuffer(p *VideoPicture) {
 // apps that draw none do not link.
 func enableVideo() { metal.EnableVideo() }
 
-var checkSharedHandle = func(*VideoPicture) {
-	panic("ui: a VideoPicture's SharedHandle is Windows's")
-}
+var (
+	checkSharedHandle = func(*VideoPicture) {
+		panic("ui: a VideoPicture's SharedHandle is Windows's")
+	}
+	retainSharedHandle  = func(uintptr) uintptr { return 0 }
+	releaseSharedHandle = func(uintptr) {}
+)
 
 func retainPixelBuffer(buf uintptr) { cfRetainPB(buf) }
 
