@@ -25,8 +25,11 @@ var effectSource string
 //go:embed classes.hlsl
 var classSource string
 
+//go:embed video.hlsl
+var videoSource string
+
 // sourceSum is the SHA-256 of the source of the shaders of shaders.go.
-func sourceSum() string { return gpu.SourceSum(shaderSource + classSource) }
+func sourceSum() string { return gpu.SourceSum(shaderSource + classSource + videoSource) }
 
 // classShader is what batches of some classes draw with, compiled ahead of
 // time: the vertex and pixel shaders of classes.hlsl with CLASSES defined.
@@ -82,24 +85,34 @@ func CompileEffect(src string) ([]byte, error) {
 var compileShaders bool
 
 // shaders is the bytecode of the shader's functions: the instances' vertex
-// and pixel shaders, and the passes computing backdrops (see package gpu).
+// and pixel shaders, the passes computing backdrops (see package gpu), and
+// the video conversion shaders (video.hlsl).
 type shaders struct {
-	vs, ps, passVS, down, blur []byte
+	vs, ps, passVS, down, blur, videoVS, videoPS []byte
 }
 
 // shaderCode returns the bytecode of the shaders: that compiled ahead of
-// time into shaders.go, or, when shader.hlsl or classes.hlsl changed since (go generate
-// ./internal/gpu/d3d11 was not run), that compiled now from shader.hlsl,
-// with the compiler Windows has.
+// time into shaders.go, or, when shader.hlsl, classes.hlsl or video.hlsl
+// changed since (go generate ./internal/gpu/d3d11 was not run), that
+// compiled now with the compiler Windows has.
 func shaderCode() (code shaders, err error) {
 	if sourceSum() == shaderSum && !compileShaders {
-		return shaders{vertexShader, pixelShader, passVertexShader, downShader, blurShader}, nil
+		return shaders{vertexShader, pixelShader, passVertexShader, downShader, blurShader, videoVertexShader, videoPixelShader}, nil
 	}
 	for _, f := range []struct {
 		code          *[]byte
+		src           string
 		entry, target string
-	}{{&code.vs, "vs", "vs_4_0"}, {&code.ps, "ps", "ps_4_0"}, {&code.passVS, "passvs", "vs_4_0"}, {&code.down, "downps", "ps_4_0"}, {&code.blur, "blurps", "ps_4_0"}} {
-		if *f.code, err = compileShader(f.entry, f.target); err != nil {
+	}{
+		{&code.vs, shaderSource, "vs", "vs_4_0"},
+		{&code.ps, shaderSource, "ps", "ps_4_0"},
+		{&code.passVS, shaderSource, "passvs", "vs_4_0"},
+		{&code.down, shaderSource, "downps", "ps_4_0"},
+		{&code.blur, shaderSource, "blurps", "ps_4_0"},
+		{&code.videoVS, videoSource, "videoVS", "vs_4_0"},
+		{&code.videoPS, videoSource, "videoPS", "ps_4_0"},
+	} {
+		if *f.code, err = compile(f.src, f.entry, f.target); err != nil {
 			return shaders{}, err
 		}
 	}

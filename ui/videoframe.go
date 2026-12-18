@@ -24,11 +24,13 @@ const (
 	// its block's average keeps the average.
 	VideoAVC444v1
 	VideoAVC444v2
+	// VideoAYUV444 converts a packed 4:4:4 AYUV main picture (V, U, Y, A
+	// byte order, 4 bytes per pixel, as Windows DXVA outputs for HEVC 4:4:4).
+	VideoAYUV444
 )
 
-// A VideoPicture is a decoded picture of video in Y′CbCr 4:2:0, which a
-// VideoUpdate draws from: on the GPU, as a hardware decoder leaves it, or
-// in memory.
+// A VideoPicture is a decoded picture of video, which a VideoUpdate draws
+// from: on the GPU, as a hardware decoder leaves it, or in memory.
 type VideoPicture struct {
 	// PixelBuffer, on macOS, is a CVPixelBufferRef in NV12 (the pixel
 	// formats '420f' and '420v') backed by an IOSurface, as VideoToolbox
@@ -39,28 +41,35 @@ type VideoPicture struct {
 	// the buffer while the bitmap holds it, which a decoder's pool does
 	// not, as it reuses only buffers nobody retains. 0 on other systems.
 	PixelBuffer uintptr
-	// Width and Height are the PixelBuffer's size in pixels
-	// (CVPixelBufferGetWidth and Height), which may be more than the
-	// frame's, as decoders pad pictures to whole macroblocks.
+	// SharedHandle, on Windows, is a DXGI NT shared handle of an
+	// ID3D11Texture2D with an IDXGIKeyedMutex (in DXGI_FORMAT_NV12 for
+	// VideoYUV420 and AVC444, or DXGI_FORMAT_AYUV or R8G8B8A8_UNORM for
+	// VideoAYUV444). SharedID identifies the handle uniquely among shared
+	// textures in the process. Both are 0 on other systems.
+	SharedHandle uintptr
+	SharedID     uint64
+	// Width and Height are the PixelBuffer's or SharedHandle's size in
+	// pixels, which may be more than the frame's, as decoders pad
+	// pictures to whole macroblocks.
 	Width, Height int
-	// Planes, unless PixelBuffer is set, are the picture in memory, NV12
-	// or I420, of the size they say, more than the frame's or not:
-	// Format, Width, Height, Planes and Strides count, the frame's Matrix
-	// and FullRange in place of theirs. UpdateVideo reads them before it
-	// returns, and copies what the GPU reads later: the app may reuse
-	// them then.
+	// Planes, unless PixelBuffer or SharedHandle is set, are the picture
+	// in memory (NV12, I420, or AYUV for VideoAYUV444), of the size they
+	// say, more than the frame's or not: Format, Width, Height, Planes
+	// and Strides count, the frame's Matrix and FullRange in place of
+	// theirs. UpdateVideo reads them before it returns, and copies what
+	// the GPU reads later: the app may reuse them then.
 	Planes *YUVImage
 }
 
 // size returns the picture's size, 0×0 for none.
 func (p *VideoPicture) size() (w, h int) {
-	if p.PixelBuffer == 0 && p.Planes != nil {
+	if p.PixelBuffer != 0 || p.SharedHandle != 0 {
+		return p.Width, p.Height
+	}
+	if p.Planes != nil {
 		return p.Planes.Width, p.Planes.Height
 	}
-	if p.PixelBuffer == 0 {
-		return 0, 0
-	}
-	return p.Width, p.Height
+	return 0, 0
 }
 
 // A VideoUpdate is pictures of video for UpdateVideo to draw into regions
@@ -89,9 +98,9 @@ type VideoUpdate struct {
 }
 
 // videoOnGPU tells that GPU renderers draw frames of video into their
-// own textures (Metal), which keep the bitmap's pixels: else UpdateVideo
-// draws them on the CPU.
-var videoOnGPU = runtime.GOOS == "darwin" || runtime.GOOS == "ios"
+// own textures (Metal, Direct3D 11), which keep the bitmap's pixels:
+// else UpdateVideo draws them on the CPU.
+var videoOnGPU = runtime.GOOS == "darwin" || runtime.GOOS == "ios" || runtime.GOOS == "windows"
 
 // maxVideoUpdates is how many updates a bitmap holds before it drops
 // those that later ones draw over whole: a window that does not draw, as
@@ -134,7 +143,8 @@ func (b *Bitmap) UpdateVideo(f *VideoUpdate) {
 	if b.img.Scene != nil {
 		return // an effect's layer, which the engine draws
 	}
-	mode, aux := scene.VideoMode(f.Mode), f.Mode != VideoYUV420
+	mode := scene.VideoMode(f.Mode)
+	aux := f.Mode == VideoAVC444v1 || f.Mode == VideoAVC444v2
 	f.check(aux)
 	matrix := scene.YUVMatrix(f.Matrix)
 	if f.FullRange {
@@ -206,9 +216,9 @@ func (b *Bitmap) UpdateVideo(f *VideoUpdate) {
 	clear(video.Updates[n:])
 	video.Updates = video.Updates[:n]
 	v.seq++
-	u := &scene.VideoUpdate{Seq: v.seq, Mode: mode, Matrix: matrix, Main: v.picture(&f.Main), Rects: clipped}
+	u := &scene.VideoUpdate{Seq: v.seq, Mode: mode, Matrix: matrix, Main: v.picture(&f.Main, mode), Rects: clipped}
 	if aux {
-		u.Aux = v.picture(&f.Aux)
+		u.Aux = v.picture(&f.Aux, mode)
 	}
 	video.Updates = append(video.Updates, u)
 	if len(video.Updates) > maxVideoUpdates {
@@ -221,7 +231,7 @@ func (b *Bitmap) UpdateVideo(f *VideoUpdate) {
 
 // check panics on a frame UpdateVideo cannot draw.
 func (f *VideoUpdate) check(aux bool) {
-	if f.Mode > VideoAVC444v2 {
+	if f.Mode > VideoAYUV444 {
 		panic(fmt.Sprintf("ui: a VideoUpdate of mode %d", f.Mode))
 	}
 	if f.Matrix > BT2020 {
@@ -235,14 +245,30 @@ func (f *VideoUpdate) check(aux bool) {
 		pics = append(pics, &f.Aux)
 	}
 	for _, p := range pics {
+		if p.PixelBuffer != 0 && p.SharedHandle != 0 {
+			panic("ui: a VideoPicture has both PixelBuffer and SharedHandle")
+		}
 		if p.PixelBuffer != 0 {
+			if f.Mode == VideoAYUV444 {
+				panic("ui: a VideoUpdate of VideoAYUV444 cannot use a PixelBuffer")
+			}
 			checkPixelBuffer(p)
+			continue
+		}
+		if p.SharedHandle != 0 {
+			checkSharedHandle(p)
 			continue
 		}
 		if p.Planes == nil {
 			panic("ui: a VideoUpdate without a picture")
 		}
 		p.Planes.checkPlanes()
+		if f.Mode == VideoAYUV444 && p.Planes.Format != AYUV {
+			panic(fmt.Sprintf("ui: a VideoUpdate of VideoAYUV444 with format %d", p.Planes.Format))
+		}
+		if f.Mode != VideoAYUV444 && p.Planes.Format == AYUV {
+			panic(fmt.Sprintf("ui: a VideoUpdate of mode %d with AYUV planes", f.Mode))
+		}
 	}
 }
 
@@ -253,13 +279,16 @@ func (img *YUVImage) checkPlanes() {
 		panic(fmt.Sprintf("ui: a YUVImage of %d×%d", w, h))
 	}
 	cw, ch := (w+1)/2, (h+1)/2
-	img.plane(0, w, h)
 	switch img.Format {
 	case NV12:
+		img.plane(0, w, h)
 		img.plane(1, 2*cw, ch)
 	case I420:
+		img.plane(0, w, h)
 		img.plane(1, cw, ch)
 		img.plane(2, cw, ch)
+	case AYUV:
+		img.plane(0, 4*w, h)
 	default:
 		panic(fmt.Sprintf("ui: a YUVImage of format %d", img.Format))
 	}
@@ -268,8 +297,11 @@ func (img *YUVImage) checkPlanes() {
 // cpu returns the picture's planes in memory, for the CPU.
 func (p *VideoPicture) cpu() yuvvideo.Picture {
 	img := p.Planes
-	if p.PixelBuffer != 0 || img == nil {
+	if p.PixelBuffer != 0 || p.SharedHandle != 0 || img == nil {
 		return yuvvideo.Picture{}
+	}
+	if img.Format == AYUV {
+		return yuvvideo.AYUV(img.Width, img.Height, scene.Plane{Pix: img.Planes[0], Stride: img.Strides[0]})
 	}
 	if img.Format == NV12 {
 		return yuvvideo.NV12(img.Width, img.Height, scene.Plane{Pix: img.Planes[0], Stride: img.Strides[0]}, scene.Plane{Pix: img.Planes[1], Stride: img.Strides[1]})
@@ -287,15 +319,30 @@ func (v *bitmapVideo) rgba(w, h int) *image.RGBA {
 	return &image.RGBA{Pix: v.pix, Stride: 4 * w, Rect: image.Rect(0, 0, w, h)}
 }
 
-// picture returns p for renderers: its pixel buffer, retained, or its
-// planes copied in NV12.
-func (v *bitmapVideo) picture(p *VideoPicture) scene.VideoPicture {
+// picture returns p for renderers: its pixel buffer, retained, its shared
+// DXGI handle, or its planes copied.
+func (v *bitmapVideo) picture(p *VideoPicture, mode scene.VideoMode) scene.VideoPicture {
 	if p.PixelBuffer != 0 {
 		retainPixelBuffer(p.PixelBuffer)
 		return scene.VideoPicture{Surface: scene.Surface{Format: scene.SurfaceNV12, Native: p.PixelBuffer}, W: p.Width, H: p.Height}
 	}
+	if p.SharedHandle != 0 {
+		format := scene.SurfaceNV12
+		if mode == scene.VideoAYUV444 {
+			format = scene.SurfaceAYUV
+		}
+		return scene.VideoPicture{Surface: scene.Surface{Format: format, Native: p.SharedHandle, NativeID: p.SharedID}, W: p.Width, H: p.Height}
+	}
 	img := p.Planes
 	w, h := img.Width, img.Height
+	if img.Format == AYUV {
+		pix := v.buffer(4 * w * h)
+		for y := range h {
+			copy(pix[4*w*y:][:4*w], img.Planes[0][y*img.Strides[0]:][:4*w])
+		}
+		s := scene.Surface{Format: scene.SurfaceAYUV, Planes: [2]scene.Plane{{Pix: pix, Stride: 4 * w}}}
+		return scene.VideoPicture{Surface: s, W: w, H: h}
+	}
 	cw, ch := (w+1)/2, (h+1)/2
 	luma, chroma := v.buffer(w*h), v.buffer(2*cw*ch)
 	for y := range h {
@@ -306,7 +353,7 @@ func (v *bitmapVideo) picture(p *VideoPicture) scene.VideoPicture {
 		if img.Format == NV12 {
 			copy(row, img.Planes[1][y*img.Strides[1]:][:2*cw])
 		} else {
-			interleave(row, img.Planes[1][y*img.Strides[1]:][:cw], img.Planes[2][y*img.Strides[2]:][:cw])
+			interleave(row, img.Planes[1][y*img.Strides[1]:][:cw], img.Planes[2][img.Strides[2]*y:][:cw])
 		}
 	}
 	s := scene.Surface{Format: scene.SurfaceNV12, Planes: [2]scene.Plane{{Pix: luma, Stride: w}, {Pix: chroma, Stride: 2 * cw}}}
@@ -426,6 +473,7 @@ func (v *bitmapVideo) restore(img *scene.Image) []byte {
 		return nil
 	}
 	dst := v.rgba(img.W, img.H)
+	complete := true
 	for _, u := range img.Video.Updates {
 		if u.Seq <= v.cpu {
 			continue
@@ -433,14 +481,20 @@ func (v *bitmapVideo) restore(img *scene.Image) []byte {
 		main, unlockMain := cpuPicture(&u.Main)
 		aux, unlockAux := cpuPicture(&u.Aux)
 		k := scene.VideoCoeffs(u.Matrix)
-		for _, r := range u.Rects {
-			if main.Y != nil && (u.Mode == scene.VideoYUV420 || aux.Y != nil) {
+		needAux := u.Mode == scene.VideoAVC444v1 || u.Mode == scene.VideoAVC444v2
+		ok := main.Y != nil && (!needAux || aux.Y != nil)
+		if ok {
+			for _, r := range u.Rects {
 				yuvvideo.Draw(dst, u.Mode, k, &main, &aux, r)
 			}
+		} else {
+			complete = false
 		}
 		unlockMain()
 		unlockAux()
-		v.cpu = u.Seq
+		if ok && complete {
+			v.cpu = u.Seq
+		}
 	}
 	return v.pix
 }
@@ -453,6 +507,9 @@ func cpuPicture(p *scene.VideoPicture) (pic yuvvideo.Picture, unlock func()) {
 	}
 	if p.Surface.Planes[0].Pix == nil {
 		return yuvvideo.Picture{}, func() {}
+	}
+	if p.Surface.Format == scene.SurfaceAYUV {
+		return yuvvideo.AYUV(p.W, p.H, p.Surface.Planes[0]), func() {}
 	}
 	return yuvvideo.NV12(p.W, p.H, p.Surface.Planes[0], p.Surface.Planes[1]), func() {}
 }

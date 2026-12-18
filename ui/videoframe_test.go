@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"image"
 	"math/rand/v2"
+	"runtime"
 	"testing"
 
 	"github.com/egoist/mygo/internal/scene"
@@ -22,6 +23,10 @@ func randomYUV(rng *rand.Rand, f YUVFormat, w, h int) *YUVImage {
 		for k := range img.Planes[i] {
 			img.Planes[i][k] = byte(rng.IntN(256))
 		}
+	}
+	if f == AYUV {
+		fill(0, 4*w, h)
+		return img
 	}
 	fill(0, w, h)
 	if f == NV12 {
@@ -88,6 +93,10 @@ func TestBitmapUpdateVideo(t *testing.T) {
 					{Mode: VideoAVC444v2, Width: w, Height: h, Matrix: BT601,
 						Main: VideoPicture{Planes: randomYUV(rng, NV12, w, h)}, Aux: VideoPicture{Planes: randomYUV(rng, I420, w, h)},
 						Rects: []image.Rectangle{image.Rect(15, 9, 33, 25)}}},
+				// AYUV 4:4:4 partial update.
+				{{Mode: VideoAYUV444, Width: w, Height: h, Matrix: BT709, FullRange: true,
+					Main:  VideoPicture{Planes: randomYUV(rng, AYUV, w+3, h+2)},
+					Rects: []image.Rectangle{image.Rect(5, 4, 24, 19)}}},
 			}
 			for i, frame := range frames {
 				for _, f := range frame {
@@ -196,6 +205,86 @@ func TestBitmapUpdateVideoHeld(t *testing.T) {
 	}
 }
 
+// TestBitmapUpdateVideoSharedRestoreDoesNotEvict verifies that calling Restore
+// before the GPU draws a Windows SharedHandle update does not advance v.cpu or
+// cause the next UpdateVideo call to evict the undrawn update.
+func TestBitmapUpdateVideoSharedRestoreDoesNotEvict(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("SharedHandle is Windows's")
+	}
+	onGPU(t, true)
+	rng := rand.New(rand.NewPCG(13, 14))
+	const w, h = 16, 12
+
+	bm := NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1)))
+	bm.UpdateVideo(&VideoUpdate{
+		Mode: VideoYUV420, Width: w, Height: h,
+		Main: VideoPicture{SharedHandle: 101, SharedID: 1, Width: w, Height: h},
+	})
+	bm.img.Restore()
+	if bm.video.cpu != 0 {
+		t.Fatalf("Restore after SharedHandle advanced cpu to %d, want 0", bm.video.cpu)
+	}
+	bm.UpdateVideo(&VideoUpdate{
+		Mode: VideoYUV420, Width: w, Height: h,
+		Main: VideoPicture{SharedHandle: 102, SharedID: 2, Width: w, Height: h},
+	})
+	if len(bm.img.Video.Updates) != 2 || bm.img.Video.Updates[0].Seq != 1 {
+		t.Fatalf("undrawn SharedHandle update evicted: updates=%d firstSeq=%d",
+			len(bm.img.Video.Updates), bm.img.Video.Updates[0].Seq)
+	}
+	// A later CPU update also must not advance cpu past earlier undrawn SharedHandle updates.
+	bm.UpdateVideo(&VideoUpdate{
+		Mode: VideoYUV420, Width: w, Height: h,
+		Main: VideoPicture{Planes: randomYUV(rng, NV12, w, h)},
+	})
+	bm.img.Restore()
+	if bm.video.cpu != 0 {
+		t.Fatalf("Restore after mixed [SharedHandle, CPU] advanced cpu to %d, want 0", bm.video.cpu)
+	}
+	bm.UpdateVideo(&VideoUpdate{
+		Mode: VideoYUV420, Width: w, Height: h,
+		Main: VideoPicture{SharedHandle: 103, SharedID: 3, Width: w, Height: h},
+	})
+	if len(bm.img.Video.Updates) != 4 || bm.img.Video.Updates[0].Seq != 1 {
+		t.Fatalf("mixed updates evicted before GPU draw: len=%d firstSeq=%d",
+			len(bm.img.Video.Updates), bm.img.Video.Updates[0].Seq)
+	}
+	// Once the GPU draws seq 1..2, the next UpdateVideo releases them.
+	bm.img.Video.Drawn = 2
+	bm.UpdateVideo(&VideoUpdate{
+		Mode: VideoYUV420, Width: w, Height: h,
+		Main: VideoPicture{SharedHandle: 104, SharedID: 4, Width: w, Height: h},
+	})
+	if len(bm.img.Video.Updates) != 3 || bm.img.Video.Updates[0].Seq != 3 {
+		t.Fatalf("after GPU drew 2: len=%d firstSeq=%d, want 3, 3",
+			len(bm.img.Video.Updates), bm.img.Video.Updates[0].Seq)
+	}
+
+	// An earlier CPU update followed by a SharedHandle update advances cpu only to the CPU update.
+	bm2 := NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1)))
+	bm2.UpdateVideo(&VideoUpdate{
+		Mode: VideoYUV420, Width: w, Height: h,
+		Main: VideoPicture{Planes: randomYUV(rng, NV12, w, h)},
+	})
+	bm2.UpdateVideo(&VideoUpdate{
+		Mode: VideoYUV420, Width: w, Height: h,
+		Main: VideoPicture{SharedHandle: 201, SharedID: 10, Width: w, Height: h},
+	})
+	bm2.img.Restore()
+	if bm2.video.cpu != 1 {
+		t.Fatalf("Restore after [CPU, SharedHandle] set cpu=%d, want 1", bm2.video.cpu)
+	}
+	bm2.UpdateVideo(&VideoUpdate{
+		Mode: VideoYUV420, Width: w, Height: h,
+		Main: VideoPicture{SharedHandle: 202, SharedID: 11, Width: w, Height: h},
+	})
+	if len(bm2.img.Video.Updates) != 2 || bm2.img.Video.Updates[0].Seq != 2 || bm2.img.Video.Updates[1].Seq != 3 {
+		t.Fatalf("after [CPU, SharedHandle] restore: len=%d first=%d last=%d, want 2, 2, 3",
+			len(bm2.img.Video.Updates), bm2.img.Video.Updates[0].Seq, bm2.img.Video.Updates[len(bm2.img.Video.Updates)-1].Seq)
+	}
+}
+
 // TestBitmapUpdateVideoChecks panics on frames it cannot draw.
 func TestBitmapUpdateVideoChecks(t *testing.T) {
 	rng := rand.New(rand.NewPCG(5, 6))
@@ -204,12 +293,24 @@ func TestBitmapUpdateVideoChecks(t *testing.T) {
 			Main: VideoPicture{Planes: randomYUV(rng, NV12, 8, 8)}, Aux: VideoPicture{Planes: randomYUV(rng, NV12, 8, 16)}}
 	}
 	for name, f := range map[string]func(*VideoUpdate){
-		"mode":      func(u *VideoUpdate) { u.Mode = 9 },
-		"matrix":    func(u *VideoUpdate) { u.Matrix = 9 },
-		"size":      func(u *VideoUpdate) { u.Width = 0 },
-		"no aux":    func(u *VideoUpdate) { u.Aux = VideoPicture{} },
-		"short":     func(u *VideoUpdate) { u.Main.Planes.Planes[0] = u.Main.Planes.Planes[0][:20] },
-		"no format": func(u *VideoUpdate) { u.Main.Planes.Format = 7 },
+		"mode":            func(u *VideoUpdate) { u.Mode = 9 },
+		"matrix":          func(u *VideoUpdate) { u.Matrix = 9 },
+		"size":            func(u *VideoUpdate) { u.Width = 0 },
+		"no aux":          func(u *VideoUpdate) { u.Aux = VideoPicture{} },
+		"short":           func(u *VideoUpdate) { u.Main.Planes.Planes[0] = u.Main.Planes.Planes[0][:20] },
+		"no format":       func(u *VideoUpdate) { u.Main.Planes.Format = 7 },
+		"ayuv mode/plane": func(u *VideoUpdate) { u.Mode = VideoAYUV444; u.Aux = VideoPicture{} },
+		"ayuv in 420": func(u *VideoUpdate) {
+			u.Mode = VideoYUV420
+			u.Aux = VideoPicture{}
+			u.Main.Planes = randomYUV(rng, AYUV, 8, 8)
+		},
+		"ayuv short stride": func(u *VideoUpdate) {
+			u.Mode = VideoAYUV444
+			u.Aux = VideoPicture{}
+			u.Main.Planes = randomYUV(rng, AYUV, 8, 8)
+			u.Main.Planes.Strides[0] = 8*4 - 1
+		},
 	} {
 		func() {
 			defer func() {
@@ -226,6 +327,53 @@ func TestBitmapUpdateVideoChecks(t *testing.T) {
 	u := ok()
 	u.Mode, u.Aux = VideoYUV420, VideoPicture{}
 	NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1))).UpdateVideo(u)
+	// AYUV444 needs no aux.
+	u = &VideoUpdate{Mode: VideoAYUV444, Width: 8, Height: 8, Main: VideoPicture{Planes: randomYUV(rng, AYUV, 8, 8)}}
+	NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1))).UpdateVideo(u)
+	if runtime.GOOS == "windows" {
+		bm := NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1)))
+		bm.UpdateVideo(&VideoUpdate{Mode: VideoAYUV444, Width: 8, Height: 8, Main: VideoPicture{SharedHandle: 123, SharedID: 1, Width: 8, Height: 8}})
+		if len(bm.img.Video.Updates) != 1 || bm.img.Video.Updates[0].Main.Surface.Native != 123 || bm.img.Video.Updates[0].Main.Surface.Format != scene.SurfaceAYUV {
+			t.Fatalf("Windows shared AYUV picture = %+v", bm.img.Video.Updates[0].Main)
+		}
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Error("SharedHandle with zero size: no panic")
+				}
+			}()
+			bm.UpdateVideo(&VideoUpdate{Mode: VideoYUV420, Width: 8, Height: 8, Main: VideoPicture{SharedHandle: 123, Width: 0, Height: 8}})
+		}()
+	}
+}
+
+func TestBitmapUpdateDirty(t *testing.T) {
+	const w, h = 16, 12
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	bm := NewBitmap(img)
+	v0 := bm.img.Version()
+
+	rect := image.Rect(2, 3, 7, 8)
+	bm.UpdateDirty(img, []image.Rectangle{rect})
+	if bm.img.Version() != v0+1 {
+		t.Fatalf("version = %d, want %d", bm.img.Version(), v0+1)
+	}
+	if len(bm.img.Dirty) != 1 || bm.img.Dirty[0] != rect || &bm.img.Pix[0] != &img.Pix[0] {
+		t.Fatalf("dirty = %v, shared pix = %v", bm.img.Dirty, &bm.img.Pix[0] == &img.Pix[0])
+	}
+
+	// Empty rects falls back to full Update (Dirty cleared).
+	bm.UpdateDirty(img, nil)
+	if bm.img.Version() != v0+2 || bm.img.Dirty != nil {
+		t.Fatalf("after empty UpdateDirty: version=%d dirty=%v", bm.img.Version(), bm.img.Dirty)
+	}
+
+	// Size change falls back to full Update.
+	big := image.NewRGBA(image.Rect(0, 0, w+4, h))
+	bm.UpdateDirty(big, []image.Rectangle{rect})
+	if bw, bh := bm.Size(); bw != w+4 || bh != h || bm.img.Dirty != nil {
+		t.Fatalf("after resized UpdateDirty: size=%dx%d dirty=%v", bw, bh, bm.img.Dirty)
+	}
 }
 
 // BenchmarkUpdateVideo measures the CPU's work in UpdateVideo for a whole

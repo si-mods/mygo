@@ -1,6 +1,9 @@
 package scene
 
-import "testing"
+import (
+	"image"
+	"testing"
+)
 
 func TestResizeReusesMemoryUnlessMuchSmaller(t *testing.T) {
 	m := NewImageRGBA(100, 100, make([]byte, 4*100*100))
@@ -28,5 +31,45 @@ func TestResizeReusesMemoryUnlessMuchSmaller(t *testing.T) {
 	c.Resize(10, 10)
 	if c.Pix != nil || c.W != 10 || c.H != 10 {
 		t.Fatal("resizing a canvas made its pixels")
+	}
+}
+
+func TestImageDirty(t *testing.T) {
+	m := NewImageRGBA(100, 80, make([]byte, 4*100*80))
+	v0 := m.Version()
+	m.ChangedDirty([]image.Rectangle{
+		image.Rect(-5, 2, 10, 12),
+		image.Rect(200, 200, 210, 210), // outside bounds -> dropped
+	})
+	if m.Version() != v0+1 {
+		t.Fatalf("version = %d, want %d", m.Version(), v0+1)
+	}
+	if len(m.Dirty) != 1 || m.Dirty[0] != image.Rect(0, 2, 10, 12) {
+		t.Fatalf("Dirty = %v, want [(0,2)-(10,12)]", m.Dirty)
+	}
+
+	// More than 32 non-empty rects coalesce to their bounding box.
+	var many []image.Rectangle
+	for i := range 33 {
+		many = append(many, image.Rect(i*2, 1, i*2+1, 4))
+	}
+	m.ChangedDirty(many)
+	if len(m.Dirty) != 1 || m.Dirty[0] != image.Rect(0, 1, 65, 4) {
+		t.Fatalf("coalesced Dirty = %v, want [(0,1)-(65,4)]", m.Dirty)
+	}
+
+	// Changed clears Dirty for a full upload.
+	m.Changed()
+	if m.Dirty != nil {
+		t.Fatalf("Dirty after Changed = %v, want nil", m.Dirty)
+	}
+
+	m.SetDirty([]image.Rectangle{image.Rect(1, 1, 5, 5)})
+	if len(m.Dirty) != 1 {
+		t.Fatalf("Dirty after SetDirty = %v", m.Dirty)
+	}
+	m.ClearDirty()
+	if m.Dirty != nil {
+		t.Fatalf("Dirty after ClearDirty = %v, want nil", m.Dirty)
 	}
 }

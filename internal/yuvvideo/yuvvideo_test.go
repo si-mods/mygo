@@ -286,6 +286,31 @@ func TestDraw444Short(t *testing.T) {
 	}, r)
 }
 
+// TestDrawAYUV444 converts a packed 4:4:4 AYUV picture (V, U, Y, A byte
+// order), only in the rects.
+func TestDrawAYUV444(t *testing.T) {
+	rng := rand.New(rand.NewPCG(11, 12))
+	const w, h = 37, 23
+	s := randomSource(rng, w+3, h+9, false)
+	stride := 4*(w+3) + 12
+	pix := make([]byte, stride*(h+9))
+	for y := range h + 9 {
+		for x := range w + 3 {
+			o := y*stride + 4*x
+			pix[o] = byte(s.at(s.v, x, y))
+			pix[o+1] = byte(s.at(s.u, x, y))
+			pix[o+2] = byte(s.at(s.y, x, y))
+			pix[o+3] = byte(rng.IntN(256))
+		}
+	}
+	main := AYUV(w+3, h+9, scene.Plane{Pix: pix, Stride: stride})
+	rects := []image.Rectangle{image.Rect(3, 1, 20, 9), image.Rect(19, 8, 37, 23)}
+	want := func(x, y int) [4]byte {
+		return rgb709(s.at(s.y, x, y), s.at(s.u, x, y), s.at(s.v, x, y))
+	}
+	check(t, "AYUV", draw(w, h, scene.VideoAYUV444, &main, nil, rects...), want, rects...)
+}
+
 // planeImage is a texture the interpreter reads: R8 luma, or RG8 chroma.
 type planeImage struct {
 	w, h int
@@ -308,6 +333,23 @@ func textures(p *Picture) (luma, chroma interp.Image) {
 	return luma, chroma
 }
 
+// ayuvImage is a texture the interpreter reads: RGBA8 holding V, U, Y, A.
+type ayuvImage struct {
+	w, h, stride int
+	pix          []byte
+}
+
+func (p ayuvImage) Size() (int, int) { return p.w, p.h }
+func (p ayuvImage) At(x, y int) [4]float32 {
+	o := y*p.stride + 4*x
+	return [4]float32{
+		float32(p.pix[o]) / 255,
+		float32(p.pix[o+1]) / 255,
+		float32(p.pix[o+2]) / 255,
+		float32(p.pix[o+3]) / 255,
+	}
+}
+
 // TestShader runs Shader with the interpreter over random pictures of
 // each mode, in rects, and checks it draws what Draw draws.
 func TestShader(t *testing.T) {
@@ -320,28 +362,47 @@ func TestShader(t *testing.T) {
 	const w, h = 48, 34
 	s := randomSource(rng, w, h, false)
 	main := mainView(s)
+	ayuvStride := 4*w + 8
+	ayuvPix := make([]byte, ayuvStride*h)
+	for y := range h {
+		for x := range w {
+			o := y*ayuvStride + 4*x
+			ayuvPix[o] = byte(s.at(s.v, x, y))
+			ayuvPix[o+1] = byte(s.at(s.u, x, y))
+			ayuvPix[o+2] = byte(s.at(s.y, x, y))
+			ayuvPix[o+3] = 0xff
+		}
+	}
+	ayuvPic := AYUV(w, h, scene.Plane{Pix: ayuvPix, Stride: ayuvStride})
 	for _, c := range []struct {
 		name string
 		mode scene.VideoMode
+		main *Picture
 		aux  *Picture
 		m    scene.YUVMatrix
 	}{
-		{"420", scene.VideoYUV420, nil, scene.BT709 + scene.FullRange},
-		{"420 BT.601", scene.VideoYUV420, nil, scene.BT601},
-		{"v1", scene.VideoAVC444v1, auxV1(s), scene.BT709 + scene.FullRange},
-		{"v2", scene.VideoAVC444v2, auxV2(s), scene.BT709 + scene.FullRange},
-		{"v2 BT.2020", scene.VideoAVC444v2, auxV2(s), scene.BT2020},
+		{"420", scene.VideoYUV420, main, nil, scene.BT709 + scene.FullRange},
+		{"420 BT.601", scene.VideoYUV420, main, nil, scene.BT601},
+		{"v1", scene.VideoAVC444v1, main, auxV1(s), scene.BT709 + scene.FullRange},
+		{"v2", scene.VideoAVC444v2, main, auxV2(s), scene.BT709 + scene.FullRange},
+		{"v2 BT.2020", scene.VideoAVC444v2, main, auxV2(s), scene.BT2020},
+		{"ayuv", scene.VideoAYUV444, &ayuvPic, nil, scene.BT709 + scene.FullRange},
+		{"ayuv BT.601", scene.VideoAYUV444, &ayuvPic, nil, scene.BT601},
 	} {
 		k := scene.VideoCoeffs(c.m)
 		rects := []image.Rectangle{image.Rect(1, 1, 22, 19), image.Rect(23, 14, 48, 34)}
 		want := image.NewRGBA(image.Rect(0, 0, w, h))
 		for _, r := range rects {
-			Draw(want, c.mode, k, main, c.aux, r)
+			Draw(want, c.mode, k, c.main, c.aux, r)
 		}
-		in := &interp.Inputs{Uniforms: Uniforms(c.mode, k, main.W, main.H, c.aux), Images: make([]interp.Image, 4)}
-		in.Images[0], in.Images[1] = textures(main)
-		if c.aux != nil {
-			in.Images[2], in.Images[3] = textures(c.aux)
+		in := &interp.Inputs{Uniforms: Uniforms(c.mode, k, c.main.W, c.main.H, c.aux), Images: make([]interp.Image, 4)}
+		if c.mode == scene.VideoAYUV444 {
+			in.Images[0] = ayuvImage{w, h, ayuvStride, ayuvPix}
+		} else {
+			in.Images[0], in.Images[1] = textures(c.main)
+			if c.aux != nil {
+				in.Images[2], in.Images[3] = textures(c.aux)
+			}
 		}
 		worst := 0
 		for _, r := range rects {

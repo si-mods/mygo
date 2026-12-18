@@ -355,6 +355,12 @@ func need(obj id, what string, methods ...string) error {
 
 type texture struct {
 	tex id
+	// ring holds up to ringSize textures for double-buffered full-frame
+	// uploads so imageTexture does not stall on an in-flight frame.
+	ring      [ringSize]id
+	ringFrame [ringSize]uint64
+	ringSlot  [ringSize]int
+	active    int
 	// chroma is the texture of the chroma of a frame of video in NV12,
 	// whose luma tex is, and cv the CVMetalTextures tex and chroma wrap,
 	// owned, for a frame in a CVPixelBuffer (see video.go).
@@ -363,6 +369,7 @@ type texture struct {
 	w, h      int
 	gen, ver  uint64
 	lastFrame uint64
+	lastSlot  int
 	// gpu marks an image's texture that its GPUSource gave, which shows
 	// memory of its own (an IOSurface): never one to upload pixels into.
 	gpu bool
@@ -1073,6 +1080,25 @@ func (r *Renderer) syncAtlas(t *texture, a *scene.Atlas, format uint) error {
 	return nil
 }
 
+const statusCompleted = 4
+
+// ringBusy reports whether slot idx of t's texture ring is still referenced by
+// an unfinished command buffer in flight, releasing any already-completed slot.
+func (t *texture) ringBusy(r *Renderer, idx int) bool {
+	if t.ring[idx] == 0 || t.ringFrame[idx] == 0 || r.frame < t.ringFrame[idx] || r.frame-t.ringFrame[idx] >= ringSize {
+		return false
+	}
+	cb := r.inflight[t.ringSlot[idx]]
+	if cb == 0 {
+		return false
+	}
+	if int(send(cb, "status")) >= statusCompleted {
+		r.waitSlot(t.ringSlot[idx])
+		return false
+	}
+	return true
+}
+
 // imageTexture returns the texture of an image, uploading it when new or
 // changed.
 func (r *Renderer) imageTexture(img *scene.Image) uintptr {
@@ -1092,7 +1118,7 @@ func (r *Renderer) imageTexture(img *scene.Image) uintptr {
 	if img.Video != nil && r.video.pipe != 0 {
 		// Drawn before the frame (drawVideo).
 		if t := r.images[img.ID()]; t != nil && t.video {
-			t.lastFrame = r.frame
+			t.lastFrame, t.lastSlot = r.frame, r.inUse
 			return t.tex
 		}
 		return 0
@@ -1101,7 +1127,7 @@ func (r *Renderer) imageTexture(img *scene.Image) uintptr {
 		return r.surfaceTexture(img, s)
 	}
 	t := r.images[img.ID()]
-	if t != nil && (t.gpu || t.chroma != 0 || t.cv != [2]uintptr{}) {
+	if t != nil && (t.gpu || t.video || t.chroma != 0 || t.cv != [2]uintptr{}) {
 		// The texture its GPUSource gave before, or a frame of video it
 		// showed and no longer does: pixels go to one of their own.
 		r.dropTexture(t)
@@ -1117,7 +1143,7 @@ func (r *Renderer) imageTexture(img *scene.Image) uintptr {
 		if tex == 0 {
 			return 0
 		}
-		t = &texture{tex: tex, w: img.W, h: img.H, ver: img.Version()}
+		t = &texture{tex: tex, ring: [ringSize]id{tex}, w: img.W, h: img.H, ver: img.Version()}
 		r.images[img.ID()] = t
 		img.Uploaded()
 	} else if t.w != img.W || t.h != img.H {
@@ -1126,19 +1152,67 @@ func (r *Renderer) imageTexture(img *scene.Image) uintptr {
 			if tex == 0 {
 				return 0
 			}
+			for i := range t.ring {
+				if t.ring[i] == t.tex {
+					t.tex = 0
+				}
+				release(&t.ring[i])
+				t.ringFrame[i], t.ringSlot[i] = 0, 0
+			}
 			release(&t.tex)
-			t.tex, t.w, t.h, t.ver = tex, img.W, img.H, img.Version()
+			t.tex, t.active, t.ring[0], t.w, t.h, t.ver = tex, 0, tex, img.W, img.H, img.Version()
 			img.Uploaded()
 		}
 	} else if t.ver != img.Version() {
-		if pix := img.Pixels(); pix != nil {
-			r.waitLast() // frames in flight read this texture
-			msgReplaceRegion(t.tex, sel("replaceRegion:mipmapLevel:withBytes:bytesPerRow:"), mtlRegion{W: uint(img.W), H: uint(img.H), D: 1}, 0, unsafe.Pointer(&pix[0]), uint(img.W*4))
+		if pix := img.Pixels(); pix != nil && len(pix) >= img.W*img.H*4 {
+			replace := sel("replaceRegion:mipmapLevel:withBytes:bytesPerRow:")
+			stride := img.W * 4
+			if t.ring[t.active] == 0 {
+				t.ring[t.active] = t.tex
+			}
+			if t.ver+1 == img.Version() && len(img.Dirty) > 0 {
+				if t.ringBusy(r, t.active) {
+					r.waitSlot(t.ringSlot[t.active])
+				}
+				bounds := image.Rect(0, 0, img.W, img.H)
+				for _, rc := range img.Dirty {
+					rc = rc.Intersect(bounds)
+					if rc.Empty() {
+						continue
+					}
+					src := pix[rc.Min.Y*stride+rc.Min.X*4:]
+					region := mtlRegion{X: uint(rc.Min.X), Y: uint(rc.Min.Y), W: uint(rc.Dx()), H: uint(rc.Dy()), D: 1}
+					msgReplaceRegion(t.tex, replace, region, 0, unsafe.Pointer(&src[0]), uint(stride))
+				}
+			} else {
+				uploaded := false
+				if t.ringBusy(r, t.active) {
+					other := (t.active + 1) % ringSize
+					if t.ringBusy(r, other) {
+						r.waitSlot(t.ringSlot[other])
+					}
+					if t.ring[other] == 0 {
+						if tex := r.newTexture(img.W, img.H, pixelFormatRGBA8Unorm, usageShaderRead, pix, stride); tex != 0 {
+							t.ring[other], t.active, t.tex = tex, other, tex
+							uploaded = true
+						} else {
+							r.waitSlot(t.ringSlot[t.active])
+						}
+					} else {
+						t.active = other
+						t.tex = t.ring[other]
+					}
+				}
+				if !uploaded {
+					msgReplaceRegion(t.tex, replace, mtlRegion{W: uint(img.W), H: uint(img.H), D: 1}, 0, unsafe.Pointer(&pix[0]), uint(stride))
+				}
+			}
 			t.ver = img.Version()
 			img.Uploaded()
 		}
 	}
-	t.lastFrame = r.frame
+	t.lastFrame, t.lastSlot = r.frame, r.inUse
+	t.ringFrame[t.active], t.ringSlot[t.active] = r.frame, r.inUse
 	return t.tex
 }
 
@@ -1160,7 +1234,7 @@ func (r *Renderer) gpuTexture(img *scene.Image) uintptr {
 		r.images[img.ID()] = t
 	} else {
 		// The previous frame's, or a texture of its pixels.
-		release(&t.tex)
+		r.dropTexture(t)
 	}
 	t.tex, t.w, t.h, t.ver, t.lastFrame, t.gpu = tex, img.W, img.H, img.Version(), r.frame, true
 	return t.tex

@@ -29,6 +29,9 @@ const (
 	// 3.3.8.3.3 pack it.
 	VideoAVC444v1
 	VideoAVC444v2
+	// VideoAYUV444 converts a packed 4:4:4 AYUV main picture (V, U, Y, A
+	// byte order, 4 bytes per pixel, as Windows DXVA outputs for HEVC 4:4:4).
+	VideoAYUV444
 )
 
 // A VideoPicture is a decoded picture in NV12: in memory (Surface.Planes)

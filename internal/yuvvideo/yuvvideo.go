@@ -33,23 +33,29 @@ func NV12(w, h int, luma, chroma scene.Plane) Picture {
 	return p
 }
 
+// AYUV returns the w×h picture of AYUV's single packed 4:4:4 plane
+// (V, U, Y, A byte order, 4 bytes per pixel).
+func AYUV(w, h int, plane scene.Plane) Picture {
+	return Picture{W: w, H: h, Y: plane.Pix, YStride: plane.Stride}
+}
+
 func (p *Picture) cb(x, y int) int32 { return int32(p.Cb[y*p.CStride+x*p.CStep]) }
 func (p *Picture) cr(x, y int) int32 { return int32(p.Cr[y*p.CStride+x*p.CStep]) }
 
 // Bounds returns the part of rect that mode draws from main and aux:
-// what both pictures cover, or main alone for VideoYUV420.
+// what both pictures cover, or main alone for VideoYUV420 and VideoAYUV444.
 func Bounds(r image.Rectangle, mode scene.VideoMode, mainW, mainH, auxW, auxH int) image.Rectangle {
 	r = r.Intersect(image.Rect(0, 0, mainW, mainH))
-	if mode != scene.VideoYUV420 {
+	if mode == scene.VideoAVC444v1 || mode == scene.VideoAVC444v2 {
 		r = r.Intersect(image.Rect(0, 0, auxW, auxH))
 	}
 	return r
 }
 
 // Draw draws r of mode's pixels into dst, of k's matrix
-// (scene.VideoCoeffs), opaque: those of main for VideoYUV420, of main
-// and aux combined for AVC444. It draws only within dst and the pictures
-// (Bounds).
+// (scene.VideoCoeffs), opaque: those of main for VideoYUV420 and
+// VideoAYUV444, of main and aux combined for AVC444. It draws only within
+// dst and the pictures (Bounds).
 func Draw(dst *image.RGBA, mode scene.VideoMode, k [6]int32, main, aux *Picture, r image.Rectangle) {
 	r = r.Intersect(dst.Rect)
 	if aux == nil {
@@ -57,6 +63,18 @@ func Draw(dst *image.RGBA, mode scene.VideoMode, k [6]int32, main, aux *Picture,
 	}
 	r = Bounds(r, mode, main.W, main.H, aux.W, aux.H)
 	if r.Empty() {
+		return
+	}
+	if mode == scene.VideoAYUV444 {
+		for y := r.Min.Y; y < r.Max.Y; y++ {
+			row := main.Y[y*main.YStride:]
+			o := dst.Pix[dst.PixOffset(r.Min.X, y):]
+			for x := r.Min.X; x < r.Max.X; x++ {
+				p := row[4*x:]
+				pixel(o[:4:4], k, int32(p[2]), int32(p[1]), int32(p[0]))
+				o = o[4:]
+			}
+		}
 		return
 	}
 	if mode == scene.VideoYUV420 {

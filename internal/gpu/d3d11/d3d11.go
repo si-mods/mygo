@@ -285,8 +285,11 @@ type texture struct {
 	w, h      int
 	gen, ver  uint64
 	lastFrame uint64
-	// source belongs to uploads of RGBA images. Holding it weakly lets
-	// an idle renderer recognize textures that cannot be used again.
+	video     bool
+	videoSeq  uint64
+	// source belongs to uploads of RGBA images and video target textures.
+	// Holding it weakly lets an idle renderer recognize textures that
+	// cannot be used again.
 	source weak.Pointer[scene.Image]
 }
 
@@ -889,6 +892,7 @@ func (r *Renderer) Release() {
 	r.images = nil
 	r.releaseShared()
 	r.sweepShared(true)
+	r.releaseVideo()
 	for _, t := range r.canvases {
 		freeCanvas(t)
 	}
@@ -975,12 +979,17 @@ func (r *Renderer) imageView(img *scene.Image) uintptr {
 		}
 		return 0
 	}
+	if img.Video != nil {
+		if srv := r.drawVideo(img); srv != 0 {
+			return srv
+		}
+	}
 	if s := img.Surface; s != nil && (s.Native != 0 || s.Format == scene.SurfaceNV12 && s.Planes[1].Pix != nil) {
 		return r.surfaceView(img, s)
 	}
 	t := r.images[img.ID()]
-	if t != nil && t.chroma != nil {
-		// It showed a frame of video in planes, and no longer does.
+	if t != nil && (t.chroma != nil || t.video) {
+		// It showed a frame of video, and no longer does.
 		freeTexture(t)
 		delete(r.images, img.ID())
 		t = nil
@@ -1006,8 +1015,22 @@ func (r *Renderer) imageView(img *scene.Image) uintptr {
 			img.Uploaded()
 		}
 	} else if t.ver != img.Version() {
-		if pix := img.Pixels(); pix != nil {
-			call(r.ctx, ctxUpdateSubresource, t.tex, 0, 0, uintptr(unsafe.Pointer(&pix[0])), uintptr(img.W*4), 0)
+		if pix := img.Pixels(); pix != nil && len(pix) >= img.W*img.H*4 {
+			stride := img.W * 4
+			if t.ver+1 == img.Version() && len(img.Dirty) > 0 {
+				bounds := image.Rect(0, 0, img.W, img.H)
+				for _, rc := range img.Dirty {
+					rc = rc.Intersect(bounds)
+					if rc.Empty() {
+						continue
+					}
+					bx := box{Left: uint32(rc.Min.X), Top: uint32(rc.Min.Y), Front: 0, Right: uint32(rc.Max.X), Bottom: uint32(rc.Max.Y), Back: 1}
+					src := pix[rc.Min.Y*stride+rc.Min.X*4:]
+					call(r.ctx, ctxUpdateSubresource, t.tex, 0, uintptr(unsafe.Pointer(&bx)), uintptr(unsafe.Pointer(&src[0])), uintptr(stride), 0)
+				}
+			} else {
+				call(r.ctx, ctxUpdateSubresource, t.tex, 0, 0, uintptr(unsafe.Pointer(&pix[0])), uintptr(stride), 0)
+			}
 			t.ver = img.Version()
 			img.Uploaded()
 		}
@@ -2121,6 +2144,9 @@ func (r *Renderer) TrimIdleImages() {
 // those of canvases gone, or transient and not drawn this frame.
 func (r *Renderer) sweep() {
 	for id, t := range r.images {
+		if t.video && t.source.Value() != nil {
+			continue // the only copy of its pixels
+		}
 		if r.frame-t.lastFrame > 240 {
 			freeTexture(t)
 			delete(r.images, id)

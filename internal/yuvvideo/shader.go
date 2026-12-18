@@ -74,72 +74,83 @@ func unfilter(avg, a, b, c int) int {
 func Fragment(dst vec4) vec4 {
 	x := int(dst.x)
 	y := int(dst.y)
-	bx := x / 2
-	by := y / 2
-	i := x - 2*bx + 2*(y-2*by)
-	m := mainC(bx, by)
-	u := m.x
-	v := m.y
-	if Mode != 0 {
-		aw := Sizes.z
-		ah := Sizes.w
-		ok := false
-		u1 := 0
-		u2 := 0
-		u3 := 0
-		v1 := 0
-		v2 := 0
-		v3 := 0
-		if Mode == 1 {
-			ur := by/8*16 + by%8
-			vr := ur + 8
-			if bx < (aw+1)/2 && by < (ah+1)/2 && vr < ah && 2*bx+1 < aw {
-				ok = true
-				c := auxC(bx, by)
-				u1 = c.x
-				v1 = c.y
-				u2 = auxY(2*bx, ur)
-				u3 = auxY(2*bx+1, ur)
-				v2 = auxY(2*bx, vr)
-				v3 = auxY(2*bx+1, vr)
+	yVal := 0
+	u := 0
+	v := 0
+	if Mode == 3 {
+		c := __texelAt(__t0, vec2(float(x), float(y))+0.5)
+		v = sample(c.r)
+		u = sample(c.g)
+		yVal = sample(c.b)
+	} else {
+		bx := x / 2
+		by := y / 2
+		i := x - 2*bx + 2*(y-2*by)
+		m := mainC(bx, by)
+		u = m.x
+		v = m.y
+		if Mode != 0 {
+			aw := Sizes.z
+			ah := Sizes.w
+			ok := false
+			u1 := 0
+			u2 := 0
+			u3 := 0
+			v1 := 0
+			v2 := 0
+			v3 := 0
+			if Mode == 1 {
+				ur := by/8*16 + by%8
+				vr := ur + 8
+				if bx < (aw+1)/2 && by < (ah+1)/2 && vr < ah && 2*bx+1 < aw {
+					ok = true
+					c := auxC(bx, by)
+					u1 = c.x
+					v1 = c.y
+					u2 = auxY(2*bx, ur)
+					u3 = auxY(2*bx+1, ur)
+					v2 = auxY(2*bx, vr)
+					v3 = auxY(2*bx+1, vr)
+				}
+			} else {
+				hw := aw / 2
+				qw := aw / 4
+				if 2*by+1 < ah && bx < qw*2 {
+					ok = true
+					u1 = auxY(bx, 2*by)
+					v1 = auxY(hw+bx, 2*by)
+					u3 = auxY(bx, 2*by+1)
+					v3 = auxY(hw+bx, 2*by+1)
+					a := auxC(bx/2, by)
+					b := auxC(qw+bx/2, by)
+					if bx%2 == 0 {
+						u2 = a.x
+						v2 = b.x
+					} else {
+						u2 = a.y
+						v2 = b.y
+					}
+				}
 			}
-		} else {
-			hw := aw / 2
-			qw := aw / 4
-			if 2*by+1 < ah && bx < qw*2 {
-				ok = true
-				u1 = auxY(bx, 2*by)
-				v1 = auxY(hw+bx, 2*by)
-				u3 = auxY(bx, 2*by+1)
-				v3 = auxY(hw+bx, 2*by+1)
-				a := auxC(bx/2, by)
-				b := auxC(qw+bx/2, by)
-				if bx%2 == 0 {
-					u2 = a.x
-					v2 = b.x
+			if ok {
+				if i == 0 {
+					u = unfilter(u, u1, u2, u3)
+					v = unfilter(v, v1, v2, v3)
+				} else if i == 1 {
+					u = u1
+					v = v1
+				} else if i == 2 {
+					u = u2
+					v = v2
 				} else {
-					u2 = a.y
-					v2 = b.y
+					u = u3
+					v = v3
 				}
 			}
 		}
-		if ok {
-			if i == 0 {
-				u = unfilter(u, u1, u2, u3)
-				v = unfilter(v, v1, v2, v3)
-			} else if i == 1 {
-				u = u1
-				v = v1
-			} else if i == 2 {
-				u = u2
-				v = v2
-			} else {
-				u = u3
-				v = v3
-			}
-		}
+		yVal = mainY(x, y)
 	}
-	l := Coeffs.x * (mainY(x, y) - Coeffs2.y)
+	l := Coeffs.x * (yVal - Coeffs2.y)
 	cb := u - 128
 	cr := v - 128
 	r := to8(l + Coeffs.y*cr)

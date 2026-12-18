@@ -541,6 +541,9 @@ type Image struct {
 	// 4*W bytes.
 	W, H int
 	Pix  []byte
+	// Dirty, unless empty, lists the rectangles of Pix modified since the
+	// previous version for partial GPU texture upload.
+	Dirty []image.Rectangle
 	// Scene, in a canvas (NewCanvas), is what the image shows: renderers
 	// draw it into the image's texture whenever the version changes,
 	// rather than upload Pix, which the CPU renderer draws it into, and
@@ -627,8 +630,42 @@ func (m *Image) ID() uint64 { return m.id }
 // Version changes whenever the pixels change.
 func (m *Image) Version() uint64 { return m.version }
 
-// Changed records that Pix was modified.
-func (m *Image) Changed() { m.version++ }
+// Changed records that Pix was modified whole.
+func (m *Image) Changed() {
+	m.Dirty = nil
+	m.version++
+}
+
+// SetDirty records rects as the modified regions of Pix for partial texture
+// upload, coalescing to their bounding box when more than 32 non-empty
+// rectangles are given.
+func (m *Image) SetDirty(rects []image.Rectangle) {
+	bounds := image.Rect(0, 0, m.W, m.H)
+	m.Dirty = m.Dirty[:0]
+	for _, r := range rects {
+		r = r.Intersect(bounds)
+		if !r.Empty() {
+			m.Dirty = append(m.Dirty, r)
+		}
+	}
+	if len(m.Dirty) > 32 {
+		u := m.Dirty[0]
+		for _, r := range m.Dirty[1:] {
+			u = u.Union(r)
+		}
+		m.Dirty = append(m.Dirty[:0], u)
+	}
+}
+
+// ClearDirty clears the pending dirty rectangles on m.
+func (m *Image) ClearDirty() { m.Dirty = nil }
+
+// ChangedDirty records that Pix was modified in rects and increments the
+// image's version.
+func (m *Image) ChangedDirty(rects []image.Rectangle) {
+	m.SetDirty(rects)
+	m.version++
+}
 
 // Pixels returns the pixels a renderer uploads or draws, re-creating them
 // from Restore when an owner dropped them. The pixels stay then, until
