@@ -3,12 +3,19 @@
 package metal
 
 import (
+	"encoding/binary"
+	"fmt"
+	"image"
+	"os"
 	"sync"
 	"unsafe"
+	"weak"
 
 	"github.com/ebitengine/purego"
 
+	"github.com/egoist/mygo/internal/gpu"
 	"github.com/egoist/mygo/internal/scene"
+	"github.com/egoist/mygo/internal/yuvvideo"
 )
 
 // Frames of video (scene.Surface) reach the GPU as the decoder left them:
@@ -62,6 +69,12 @@ func loadCoreVideo() error {
 // released once the frame of their slot completed.
 type videoState struct {
 	cache uintptr
+	// pipe draws frames of video into images (yuvvideo.MetalSource),
+	// compiled with the first, 0 until then or when it does not compile
+	// (tried), and uniforms holds the uniforms of an update.
+	pipe     id
+	tried    bool
+	uniforms [yuvvideo.MetalUniformSize]byte
 	// held are the CVMetalTextures given up while the frame of a slot was
 	// built, which frames in flight may read still: released once that
 	// slot's frame completed (waitSlot), which the queue finishes after
@@ -206,4 +219,190 @@ func (r *Renderer) releaseVideo() {
 		purego.SyscallN(cfRelease, r.video.cache)
 		r.video.cache = 0
 	}
+	release(&r.video.pipe)
+	r.video.tried = false
+}
+
+// Images that video draws into (scene.Video) keep their pixels in a
+// texture of the renderer's, in RGBA8, which drawVideo draws the updates
+// it lacks into, in the frame's command buffer before the frame samples
+// it: the shader of package yuvvideo reads each update's pictures, as
+// the textures that CVPixelBuffers wrap without a copy or as planes
+// uploaded, over its rects. Sweeps and trims keep these textures while
+// their images live, as nothing else has their pixels.
+
+// drawVideos is drawVideo once EnableVideo ran: apps that draw no video
+// into images link none of it.
+var drawVideos func(r *Renderer, cb id, img *scene.Image)
+
+// EnableVideo has renderers draw the updates of images that video draws
+// into (scene.Video), as ui's Bitmap.UpdateVideo does before its first.
+// Call it on the main thread.
+func EnableVideo() { drawVideos = (*Renderer).drawVideo }
+
+// videoPipeline returns the pipeline drawing frames of video, compiled
+// with the first, or 0 when it does not compile: the images then show
+// their pixels, which Restore draws on the CPU.
+func (r *Renderer) videoPipeline() id {
+	v := &r.video
+	if v.tried {
+		return v.pipe
+	}
+	v.tried = true
+	var errObj id
+	lib := send(r.device, "newLibraryWithSource:options:error:", nsString(yuvvideo.MetalSource), 0, uintptr(unsafe.Pointer(&errObj)))
+	if lib == 0 {
+		fmt.Fprintf(os.Stderr, "metal: cannot compile the shader of video: %s\n", describe(errObj))
+		return 0
+	}
+	defer release(&lib)
+	vs := send(lib, "newFunctionWithName:", nsString("videoVS"))
+	defer release(&vs)
+	fs := send(lib, "newFunctionWithName:", nsString("videoPS"))
+	defer release(&fs)
+	if vs == 0 || fs == 0 {
+		fmt.Fprintln(os.Stderr, "metal: the shader of video has no videoVS or videoPS")
+		return 0
+	}
+	desc := send(send(class("MTLRenderPipelineDescriptor"), "alloc"), "init")
+	defer release(&desc)
+	send(desc, "setVertexFunction:", vs)
+	send(desc, "setFragmentFunction:", fs)
+	ca := send(send(desc, "colorAttachments"), "objectAtIndexedSubscript:", 0)
+	send(ca, "setPixelFormat:", uintptr(pixelFormatRGBA8Unorm))
+	errObj = 0
+	if v.pipe = send(r.device, "newRenderPipelineStateWithDescriptor:error:", desc, uintptr(unsafe.Pointer(&errObj))); v.pipe == 0 {
+		fmt.Fprintf(os.Stderr, "metal: cannot create the pipeline of video: %s\n", describe(errObj))
+	}
+	return v.pipe
+}
+
+// drawVideo encodes into cb drawing the updates of an image that video
+// draws into which its texture lacks, into the texture, which it makes,
+// transparent, for an image new to it: nothing for an image drawn
+// already this frame.
+func (r *Renderer) drawVideo(cb id, img *scene.Image) {
+	pipe := r.videoPipeline()
+	if pipe == 0 {
+		return
+	}
+	t := r.images[img.ID()]
+	if t != nil && (!t.video || t.w != img.W || t.h != img.H) {
+		r.dropTexture(t)
+		delete(r.images, img.ID())
+		t = nil
+	}
+	fresh := t == nil
+	if fresh {
+		tex := r.newTexture(img.W, img.H, pixelFormatRGBA8Unorm, usageRenderTarget|usageShaderRead, nil, 0)
+		if tex == 0 {
+			return
+		}
+		t = &texture{tex: tex, w: img.W, h: img.H, video: true, owner: weak.Make(img)}
+		r.images[img.ID()] = t
+	}
+	t.lastFrame = r.frame
+	video := img.Video
+	todo := video.Updates
+	for len(todo) > 0 && todo[0].Seq <= t.videoSeq {
+		todo = todo[1:]
+	}
+	if len(todo) == 0 && !fresh {
+		return
+	}
+	rpd := send(renderPass, "renderPassDescriptor")
+	ca := send(send(rpd, "colorAttachments"), "objectAtIndexedSubscript:", 0)
+	send(ca, "setTexture:", t.tex)
+	if fresh {
+		send(ca, "setLoadAction:", loadActionClear)
+		msgSetClearColor(ca, sel("setClearColor:"), mtlClearColor{})
+	} else {
+		send(ca, "setLoadAction:", loadActionLoad)
+	}
+	send(ca, "setStoreAction:", storeActionStore)
+	enc := send(cb, "renderCommandEncoderWithDescriptor:", rpd)
+	if enc == 0 {
+		return
+	}
+	send(enc, "setRenderPipelineState:", pipe)
+	var uploaded []id
+	for _, u := range todo {
+		var tex [4]id
+		ok := r.videoTextures(&u.Main, tex[:2], &uploaded)
+		if ok && u.Mode != scene.VideoYUV420 {
+			ok = r.videoTextures(&u.Aux, tex[2:], &uploaded)
+		}
+		t.videoSeq = u.Seq
+		if !ok {
+			continue // drawn by none: its rects keep what they were
+		}
+		words := yuvvideo.UniformWords(u.Mode, scene.VideoCoeffs(u.Matrix), u.Main.W, u.Main.H, u.Aux.W, u.Aux.H)
+		b := r.video.uniforms[:]
+		at := yuvvideo.MetalUniforms
+		lanes := [][]uint32{words[0:1], words[1:5], words[5:9], words[9:11]}
+		for i, l := range lanes {
+			for j, w := range l {
+				binary.LittleEndian.PutUint32(b[at[i]+4*j:], w)
+			}
+		}
+		send(enc, "setFragmentBytes:length:atIndex:", uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)), 0)
+		for i, x := range tex {
+			send(enc, "setFragmentTexture:atIndex:", or(x, r.empty), uintptr(i))
+		}
+		for _, rc := range u.Rects {
+			rc = rc.Intersect(image.Rect(0, 0, img.W, img.H))
+			if rc.Empty() {
+				continue
+			}
+			r.setScissor(enc, gpu.Scissor{Left: int32(rc.Min.X), Top: int32(rc.Min.Y), Right: int32(rc.Max.X), Bottom: int32(rc.Max.Y)})
+			send(enc, "drawPrimitives:vertexStart:vertexCount:instanceCount:", primitiveTriStrip, 0, 4, 1)
+		}
+	}
+	send(enc, "endEncoding")
+	// The command buffer holds the textures it reads until it completes.
+	for i := range uploaded {
+		release(&uploaded[i])
+	}
+	video.Drawn = max(video.Drawn, t.videoSeq)
+	t.ver = img.Version()
+}
+
+// videoTextures sets tex to the textures of a picture's luma and chroma:
+// those wrapping its CVPixelBuffer, held with the buffer until the
+// frame completed, or those its planes uploaded into, appended to
+// uploaded. It reports false when it has none.
+func (r *Renderer) videoTextures(p *scene.VideoPicture, tex []id, uploaded *[]id) bool {
+	s := &p.Surface
+	if s.Native != 0 {
+		if loadCoreVideo() != nil {
+			return false
+		}
+		v := &r.video
+		if v.cache == 0 && cvMetalTextureCacheCreate(0, 0, r.device, 0, &v.cache) != 0 {
+			v.cache = 0
+			return false
+		}
+		for plane, format := range [2]uint{pixelFormatR8Unorm, pixelFormatRG8Unorm} {
+			var cv uintptr
+			w, h := cvPixelBufferGetWidthOfPlane(s.Native, uint(plane)), cvPixelBufferGetHeightOfPlane(s.Native, uint(plane))
+			if cvMetalTextureCacheCreateTextureFromImage(0, v.cache, s.Native, 0, format, w, h, uint(plane), &cv) != 0 || cv == 0 {
+				return false
+			}
+			v.held[r.inUse] = append(v.held[r.inUse], cv)
+			tex[plane] = cvMetalTextureGetTexture(cv)
+		}
+		// The buffer too, which its owner may release before the frame
+		// completes.
+		purego.SyscallN(cfRetain, s.Native)
+		v.held[r.inUse] = append(v.held[r.inUse], s.Native)
+		return tex[0] != 0 && tex[1] != 0
+	}
+	if s.Planes[0].Pix == nil || s.Planes[1].Pix == nil || p.W <= 0 || p.H <= 0 {
+		return false
+	}
+	luma := r.newTexture(p.W, p.H, pixelFormatR8Unorm, usageShaderRead, s.Planes[0].Pix, s.Planes[0].Stride)
+	chroma := r.newTexture((p.W+1)/2, (p.H+1)/2, pixelFormatRG8Unorm, usageShaderRead, s.Planes[1].Pix, s.Planes[1].Stride)
+	*uploaded = append(*uploaded, luma, chroma)
+	tex[0], tex[1] = luma, chroma
+	return luma != 0 && chroma != 0
 }

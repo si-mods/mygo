@@ -467,6 +467,25 @@ func (s *Scene) EachCanvas(fn func(*Image)) {
 	s.eachShown(visit)
 }
 
+// EachVideo calls fn with the images that video draws into (Image.Video)
+// that the scene shows, or its shaders read, not its canvases', for
+// renderers to draw their updates before the scene: an image as many
+// times as the scene shows it.
+func (s *Scene) EachVideo(fn func(*Image)) {
+	for i := range s.Ops {
+		if op := &s.Ops[i]; op.Kind == OpImage && op.Image != nil && op.Image.Video != nil {
+			fn(op.Image)
+		}
+	}
+	for i := range s.Effects {
+		for _, img := range s.Effects[i].Images {
+			if img != nil && img.Video != nil {
+				fn(img)
+			}
+		}
+	}
+}
+
 // eachShown calls fn with the canvases the scene's images show, and its
 // shaders read.
 func (s *Scene) eachShown(fn func(*Image)) {
@@ -550,6 +569,11 @@ type Image struct {
 	// a decoder left it, rather than upload Pix (see Surface); Restore
 	// converts it for those that need Pix.
 	Surface *Surface
+	// Video, unless nil, makes the image one that frames of video draw
+	// into a region at a time (see Video): GPU renderers that can draw
+	// them keep its pixels in a texture of their own, and others read
+	// Pix, which Restore draws.
+	Video *Video
 }
 
 // GPUSource gives renderers a texture showing an image that something

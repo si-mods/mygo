@@ -43,6 +43,9 @@ type Bitmap struct {
 	views    []Element
 	videoPix []byte
 	chroma   []byte
+	// video is what a bitmap that frames of video draw into keeps
+	// (UpdateVideo).
+	video *bitmapVideo
 	// remake makes the pixels again after ReleasePixels: it decodes again
 	// the data DecodeBitmap decoded, or converts again the image a bitmap
 	// NewBitmap made was made of, once ReleasePixels took it (source). It

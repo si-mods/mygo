@@ -153,6 +153,9 @@ box.Draw(func(p *ui.Painter, r ui.Rect) {
 解码器给出的 YUV 视频帧无需在 CPU 上转换即可显示：`b.UpdateYUV(&ui.YUVImage{Format: ui.NV12, Width: w, Height: h,
 Matrix: ui.BT709, Planes: …, Strides: …})`（或 `ui.I420`、`ui.BT601`、`ui.BT2020`、`FullRange`）让 GPU 在绘制时转换它们。
 
+远程桌面的 H.264 按区域更新屏幕，RDP 的图形管线就是这样：`b.UpdateVideo(&ui.VideoUpdate{Mode: ui.VideoAVC444v1,
+Width: w, Height: h, Main: …, Aux: …, Matrix: ui.BT709, FullRange: true, Rects: …})` 把一帧的各个矩形画进位图，位图其余的像素保持不变：可以是一幅 4:2:0 画面（`ui.VideoYUV420`），也可以是 AVC444 的两幅画面合成的全色度画面（`ui.VideoAVC444v1`、`ui.VideoAVC444v2`）。在 macOS 上，画面是 VideoToolbox 的 `CVPixelBuffer`（`VideoPicture.PixelBuffer`），Metal 不复制地读取它们，画进保存位图像素的纹理，CPU 不处理像素；在其他系统上，画面是内存中的平面（`VideoPicture.Planes`），由 CPU 转换。
+
 ## 变换
 
 `p.Transform(m, fn)` 用一个射影 `ui.Matrix`（`A, B, C, D, X, Y, G,

@@ -4055,7 +4055,17 @@ closed window is retained.
   NV12's planes as they are, and I420's with its Cb and Cr interleaved
   into a plane of NV12's chroma that the bitmap keeps, a quarter of the
   frame's bytes, so that the renderers and their shaders know one layout
-  of planes. The
+  of planes. `Bitmap.UpdateVideo` draws a remote desktop's frames into
+  regions of a bitmap whose pixels persist (`scene.Video`): the bitmap
+  queues each frame's update (`scene.VideoUpdate`, its `CVPixelBuffer`s
+  retained), Metal draws the updates its texture lacks into it before
+  the frame, with the shader of `internal/yuvvideo` (MyGo's shading
+  language compiled to MSL, `metal_gen.go`, which the interpreter runs
+  in tests against `yuvvideo.Draw`), keeps that texture through sweeps
+  and trims while the image lives, and sets `Video.Drawn`, which lets
+  the bitmap drop the updates drawn; the CPU renderer draws those it has
+  not (`Restore`), and elsewhere `UpdateVideo` draws on the CPU at once.
+  The
   window asks for the next picture with `After` at the engine's interval,
   or an engine that knows when one comes (GStreamer's appsink, the
   element's `requestVideoFrameCallback`) wakes it (`Engine.SetWake`),
