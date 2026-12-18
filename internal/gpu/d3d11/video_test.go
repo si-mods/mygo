@@ -890,6 +890,107 @@ func TestDrawsVideoUpdatesShared(t *testing.T) {
 	}
 }
 
+// TestDrawsVideoUpdatesSharedAfterOriginalClosed verifies that when a caller
+// duplicates a D3D11 shared texture's NT handle (matching ui.Bitmap.UpdateVideo)
+// and immediately closes the original handle, the renderer still opens the
+// duplicate and renders pixel-for-pixel.
+func TestDrawsVideoUpdatesSharedAfterOriginalClosed(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	const w, h = 64, 48
+	r, err := New(hiddenWindow(t, w, h))
+	if err != nil {
+		t.Skip("no Direct3D 11:", err)
+	}
+	defer r.Release()
+
+	dev, ctx := newProducerDeviceOnLUID(t)
+	defer free(&dev)
+	defer free(&ctx)
+
+	proc, err := syscall.GetCurrentProcess()
+	if err != nil {
+		t.Fatalf("GetCurrentProcess: %v", err)
+	}
+	dupAndCloseOrig := func(orig uintptr) uintptr {
+		t.Helper()
+		var dup syscall.Handle
+		if err := syscall.DuplicateHandle(proc, syscall.Handle(orig), proc, &dup, 0, false, syscall.DUPLICATE_SAME_ACCESS); err != nil {
+			syscall.CloseHandle(syscall.Handle(orig))
+			t.Fatalf("DuplicateHandle: %v", err)
+		}
+		if err := syscall.CloseHandle(syscall.Handle(orig)); err != nil {
+			syscall.CloseHandle(dup)
+			t.Fatalf("CloseHandle(orig): %v", err)
+		}
+		t.Cleanup(func() { _ = syscall.CloseHandle(dup) })
+		return uintptr(dup)
+	}
+
+	rng := rand.New(rand.NewPCG(15, 16))
+	clearCol := scene.Color{R: 12, G: 34, B: 56, A: 255}
+	img := scene.NewImageRGBA(w, h, nil)
+	img.Video = &scene.Video{}
+	s := &scene.Scene{
+		Width:  w,
+		Height: h,
+		Clear:  clearCol,
+		Ops: []scene.Op{{
+			Kind:  scene.OpImage,
+			Rect:  scene.Rect{W: w, H: h},
+			Image: img,
+			Src:   scene.Rect{W: w, H: h},
+		}},
+	}
+	want := image.NewRGBA(image.Rect(0, 0, w, h))
+
+	buf := make([]byte, 4*w*h)
+	for i := range buf {
+		buf[i] = byte(rng.IntN(256))
+	}
+	orig, hr := tryCreateSharedVideoTexture(t, dev, ctx, formatR8G8B8A8Unorm, w, h, buf, 4*w)
+	if hr != 0 {
+		t.Fatalf("cannot create shared R8G8B8A8_UNORM texture: %#x", uint32(hr))
+	}
+	dup := dupAndCloseOrig(orig)
+	rc := image.Rect(4, 6, 36, 30)
+	img.Video.Updates = append(img.Video.Updates, &scene.VideoUpdate{
+		Seq: 1, Mode: scene.VideoAYUV444, Matrix: scene.BT709 + scene.FullRange,
+		Main: scene.VideoPicture{
+			Surface: scene.Surface{Format: scene.SurfaceAYUV, Native: dup, NativeID: scene.NextNativeID(), Shared: true},
+			W:       w,
+			H:       h,
+		},
+		Rects: []image.Rectangle{rc},
+	})
+	img.Changed()
+	cpu := yuvvideo.AYUV(w, h, scene.Plane{Pix: buf, Stride: 4 * w})
+	yuvvideo.Draw(want, scene.VideoAYUV444, scene.VideoCoeffs(scene.BT709+scene.FullRange), &cpu, nil, rc)
+
+	if err := r.draw(s); err != nil {
+		t.Fatalf("draw: %v", err)
+	}
+	if len(r.video.acquired) != 0 {
+		t.Fatalf("renderer left %d keyed mutexes acquired", len(r.video.acquired))
+	}
+	pix, stride := r.readBack(t)
+	for y := range h {
+		for x := range w {
+			o := want.PixOffset(x, y)
+			wr, wg, wb, wa := want.Pix[o], want.Pix[o+1], want.Pix[o+2], want.Pix[o+3]
+			if wa == 0 {
+				wr, wg, wb = clearCol.R, clearCol.G, clearCol.B
+			}
+			got := pix[y*stride+x*4:][:4]
+			if got[2] != wr || got[1] != wg || got[0] != wb || got[3] != 255 {
+				t.Fatalf("at (%d,%d): got RGBA(%d,%d,%d,%d), want RGBA(%d,%d,%d,255)",
+					x, y, got[2], got[1], got[0], got[3], wr, wg, wb)
+			}
+		}
+	}
+}
+
 // TestOpenSharedRepeatedZeroNativeID verifies that repeating a SharedHandle
 // with NativeID == 0 within the same frame reuses the tempShared entry and
 // already-acquired keyed mutex instead of opening a second COM pointer and

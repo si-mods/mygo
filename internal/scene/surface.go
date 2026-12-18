@@ -41,6 +41,10 @@ type Surface struct {
 	// of an app ever share, which renderers open once: a handle's number
 	// may name another texture once closed.
 	NativeID uint64
+	// Shared reports whether Native is a duplicated Windows DXGI NT shared
+	// handle (closed on release) rather than a retained macOS
+	// CVPixelBufferRef.
+	Shared bool
 }
 
 // SurfaceFormat is the pixel format of a Surface.
