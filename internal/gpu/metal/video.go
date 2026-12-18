@@ -87,13 +87,13 @@ type videoState struct {
 func (r *Renderer) surfaceTexture(img *scene.Image, s *scene.Surface) id {
 	t := r.images[img.ID()]
 	if t != nil && t.ver == img.Version() && t.w == img.W && t.h == img.H && (t.chroma != 0 || s.Format != scene.SurfaceNV12) {
-		t.lastFrame = r.frame
+		t.lastFrame, t.lastSlot = r.frame, r.inUse
 		return t.tex
 	}
 	if s.Native != 0 {
 		if r.wrapSurface(img, s) {
 			t = r.images[img.ID()]
-			t.lastFrame = r.frame
+			t.lastFrame, t.lastSlot = r.frame, r.inUse
 			return t.tex
 		}
 		return 0
@@ -116,13 +116,15 @@ func (r *Renderer) surfaceTexture(img *scene.Image, s *scene.Surface) id {
 		t = &texture{tex: luma, chroma: chroma, w: img.W, h: img.H, ver: img.Version()}
 		r.images[img.ID()] = t
 	} else {
-		r.waitLast() // frames in flight read these textures
+		if t.lastFrame != 0 && r.frame >= t.lastFrame && r.frame-t.lastFrame < ringSize && r.inflight[t.lastSlot] != 0 {
+			r.waitSlot(t.lastSlot)
+		}
 		replace := sel("replaceRegion:mipmapLevel:withBytes:bytesPerRow:")
 		msgReplaceRegion(t.tex, replace, mtlRegion{W: uint(img.W), H: uint(img.H), D: 1}, 0, unsafe.Pointer(&s.Planes[0].Pix[0]), uint(s.Planes[0].Stride))
 		msgReplaceRegion(t.chroma, replace, mtlRegion{W: uint(cw), H: uint(ch), D: 1}, 0, unsafe.Pointer(&s.Planes[1].Pix[0]), uint(s.Planes[1].Stride))
 		t.ver = img.Version()
 	}
-	t.lastFrame = r.frame
+	t.lastFrame, t.lastSlot = r.frame, r.inUse
 	return t.tex
 }
 
@@ -191,6 +193,13 @@ func (r *Renderer) dropTexture(t *texture) {
 		}
 		t.cv, t.tex, t.chroma = [2]uintptr{}, 0, 0
 		return
+	}
+	for i := range t.ring {
+		if t.ring[i] == t.tex {
+			t.tex = 0
+		}
+		release(&t.ring[i])
+		t.ringFrame[i], t.ringSlot[i] = 0, 0
 	}
 	release(&t.tex)
 	release(&t.chroma)
@@ -329,7 +338,7 @@ func (r *Renderer) drawVideo(cb id, img *scene.Image) {
 	for _, u := range todo {
 		var tex [4]id
 		ok := r.videoTextures(&u.Main, tex[:2], &uploaded)
-		if ok && u.Mode != scene.VideoYUV420 {
+		if ok && (u.Mode == scene.VideoAVC444v1 || u.Mode == scene.VideoAVC444v2) {
 			ok = r.videoTextures(&u.Aux, tex[2:], &uploaded)
 		}
 		t.videoSeq = u.Seq
@@ -374,7 +383,7 @@ func (r *Renderer) drawVideo(cb id, img *scene.Image) {
 func (r *Renderer) videoTextures(p *scene.VideoPicture, tex []id, uploaded *[]id) bool {
 	s := &p.Surface
 	if s.Native != 0 {
-		if loadCoreVideo() != nil {
+		if s.Format == scene.SurfaceAYUV || loadCoreVideo() != nil {
 			return false
 		}
 		v := &r.video
@@ -396,6 +405,15 @@ func (r *Renderer) videoTextures(p *scene.VideoPicture, tex []id, uploaded *[]id
 		purego.SyscallN(cfRetain, s.Native)
 		v.held[r.inUse] = append(v.held[r.inUse], s.Native)
 		return tex[0] != 0 && tex[1] != 0
+	}
+	if s.Format == scene.SurfaceAYUV {
+		if s.Planes[0].Pix == nil || p.W <= 0 || p.H <= 0 {
+			return false
+		}
+		ayuv := r.newTexture(p.W, p.H, pixelFormatRGBA8Unorm, usageShaderRead, s.Planes[0].Pix, s.Planes[0].Stride)
+		*uploaded = append(*uploaded, ayuv)
+		tex[0] = ayuv
+		return ayuv != 0
 	}
 	if s.Planes[0].Pix == nil || s.Planes[1].Pix == nil || p.W <= 0 || p.H <= 0 {
 		return false

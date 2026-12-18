@@ -17,8 +17,9 @@ func NextNativeID() uint64 { return lastNativeID.Add(1) }
 type Surface struct {
 	// Format is how the pixels are laid out: SurfaceNV12's luma, then
 	// chroma at half the size both ways, Cb and Cr interleaved, which
-	// renderers convert to RGB with Matrix as they sample them; or
-	// SurfaceBGRA, opaque or premultiplied as Image's pixels are.
+	// renderers convert to RGB with Matrix as they sample them; SurfaceAYUV's
+	// packed 4:4:4 V, U, Y, A pixels; or SurfaceBGRA, opaque or
+	// premultiplied as Image's pixels are.
 	Format SurfaceFormat
 	Matrix YUVMatrix
 	// Planes are the frame in memory, for renderers to upload: the luma
@@ -51,6 +52,9 @@ const (
 	SurfaceNV12 SurfaceFormat = iota
 	// SurfaceBGRA is a plane of 8-bit blue, green, red and alpha.
 	SurfaceBGRA
+	// SurfaceAYUV is 8-bit packed YCbCr 4:4:4 in V, U, Y, A byte order (4
+	// bytes per pixel).
+	SurfaceAYUV
 )
 
 // Plane is a plane of a Surface in memory: rows of Stride bytes.
@@ -120,6 +124,15 @@ func (s *Surface) RGBA(dst []byte, w, h int) []byte {
 			src, out := p.Pix[y*p.Stride:][:4*w], dst[4*w*y:][:4*w]
 			for x := 0; x < 4*w; x += 4 {
 				out[x], out[x+1], out[x+2], out[x+3] = src[x+2], src[x+1], src[x], src[x+3]
+			}
+		}
+	case SurfaceAYUV:
+		p := s.Planes[0]
+		for y := range h {
+			src, out := p.Pix[y*p.Stride:][:4*w], dst[4*w*y:][:4*w]
+			for x := 0; x < 4*w; x += 4 {
+				r, g, b := s.Matrix.YUVToRGB(float32(src[x+2])/255, float32(src[x+1])/255, float32(src[x])/255)
+				out[x], out[x+1], out[x+2], out[x+3] = to8(r), to8(g), to8(b), 255
 			}
 		}
 	case SurfaceNV12:

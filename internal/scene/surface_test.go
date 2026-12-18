@@ -113,6 +113,16 @@ func TestSurfaceRGBA(t *testing.T) {
 	// The pixel at (0,0) lies outside the chroma samples, which clamp to
 	// their edges.
 	checkNV12(t, p, 0, 0, 255, 81, 0)
+
+	// AYUV of a neutral frame: V=128, U=128, Y=200/100, A=255.
+	ay := Surface{Format: SurfaceAYUV, Matrix: BT601 + FullRange, Planes: [2]Plane{
+		{Pix: []byte{128, 128, 200, 255, 128, 128, 100, 255}, Stride: 8},
+	}}
+	p = ay.RGBA(nil, 2, 1)
+	if len(p) != 8 || p[0] != 200 || p[1] != 200 || p[2] != 200 || p[3] != 255 ||
+		p[4] != 100 || p[5] != 100 || p[6] != 100 || p[7] != 255 {
+		t.Errorf("AYUV RGBA = %v", p)
+	}
 }
 
 // checkNV12 checks the pixel at (x, y) of an NV12 conversion, within one

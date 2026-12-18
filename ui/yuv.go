@@ -40,6 +40,9 @@ const (
 	// I420 is a plane of luma, one of Cb and one of Cr, as software
 	// decoders leave pictures (FFmpeg's YUV420P).
 	I420
+	// AYUV is a single plane of packed 4:4:4 samples in V, U, Y, A byte
+	// order, 4 bytes a pixel, as Windows DXVA outputs for HEVC 4:4:4.
+	AYUV
 )
 
 // YUVMatrix is the standard whose coefficients convert Y′CbCr to RGB.

@@ -1158,6 +1158,28 @@ func (b *Bitmap) Update(img image.Image) {
 	b.repaint()
 }
 
+// UpdateDirty updates the bitmap's picture like Update, recording rects
+// for partial GPU texture upload when img shares the bitmap's size,
+// origin, and tight 4×width RGBA layout. If size or layout changed, or
+// len(rects) == 0, it falls back to Update(img).
+func (b *Bitmap) UpdateDirty(img *image.RGBA, rects []image.Rectangle) {
+	if len(rects) == 0 {
+		b.Update(img)
+		return
+	}
+	bd := img.Bounds()
+	if bd.Dx() != b.img.W || bd.Dy() != b.img.H || bd.Min != (image.Point{}) || img.Stride != 4*bd.Dx() ||
+		len(img.Pix) < 4*bd.Dx()*bd.Dy() || b.img.Surface != nil || b.img.Scene != nil || b.img.Video != nil {
+		b.Update(img)
+		return
+	}
+	b.keepPixels()
+	b.endVideo()
+	b.img.Pix = img.Pix
+	b.img.ChangedDirty(rects)
+	b.repaint()
+}
+
 // showPicture shows a frame of video where a system's decoder left it, in
 // place of the bitmap's picture: renderers sample its surface, and those
 // that need pixels convert it (Picture.RGBA), into a buffer the bitmap

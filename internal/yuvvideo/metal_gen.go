@@ -110,109 +110,122 @@ float4 F8(constant Uniforms& uniforms, texture2d<float> T0, texture2d<float> T1,
 	int l3 = 0;
 	int l4 = 0;
 	int l5 = 0;
-	int2 l6 = int2(0);
+	int l6 = 0;
 	int l7 = 0;
 	int l8 = 0;
 	int l9 = 0;
 	int l10 = 0;
 	int l11 = 0;
-	int l12 = 0;
-	int l13 = 0;
-	int l14 = 0;
 	l1 = static_cast<int>((l0).x);
 	l2 = static_cast<int>((l0).y);
-	l3 = (l1) / (2);
-	l4 = (l2) / (2);
-	l5 = ((l1) - ((2) * (l3))) + ((2) * ((l2) - ((2) * (l4))));
-	l6 = F2(uniforms, T0, T1, T2, T3, l3, l4);
-	l7 = (l6).x;
-	l8 = (l6).y;
-	if ((uniforms.U0) != (0)) {
-		int l9 = 0;
-		int l10 = 0;
-		bool l11 = false;
-		int l12 = 0;
-		int l13 = 0;
-		int l14 = 0;
-		int l15 = 0;
-		int l16 = 0;
-		int l17 = 0;
-		l9 = (uniforms.U1).z;
-		l10 = (uniforms.U1).w;
-		l11 = false;
-		l12 = 0;
-		l13 = 0;
-		l14 = 0;
-		l15 = 0;
-		l16 = 0;
-		l17 = 0;
-		if ((uniforms.U0) == (1)) {
+	l3 = 0;
+	l4 = 0;
+	l5 = 0;
+	if ((uniforms.U0) == (3)) {
+		float4 l6 = float4(0);
+		l6 = T0.sample(__texelSampler, floor((float2(static_cast<float>(l1), static_cast<float>(l2))) + (5.0000000000e-01)));
+		l5 = F0(uniforms, T0, T1, T2, T3, (l6).x);
+		l4 = F0(uniforms, T0, T1, T2, T3, (l6).y);
+		l3 = F0(uniforms, T0, T1, T2, T3, (l6).z);
+	} else {
+		int l6 = 0;
+		int l7 = 0;
+		int l8 = 0;
+		int2 l9 = int2(0);
+		l6 = (l1) / (2);
+		l7 = (l2) / (2);
+		l8 = ((l1) - ((2) * (l6))) + ((2) * ((l2) - ((2) * (l7))));
+		l9 = F2(uniforms, T0, T1, T2, T3, l6, l7);
+		l4 = (l9).x;
+		l5 = (l9).y;
+		if ((uniforms.U0) != (0)) {
+			int l10 = 0;
+			int l11 = 0;
+			bool l12 = false;
+			int l13 = 0;
+			int l14 = 0;
+			int l15 = 0;
+			int l16 = 0;
+			int l17 = 0;
 			int l18 = 0;
-			int l19 = 0;
-			l18 = (((l4) / (8)) * (16)) + ((l4) % (8));
-			l19 = (l18) + (8);
-			if (((((l3) < (((l9) + (1)) / (2))) && ((l4) < (((l10) + (1)) / (2)))) && ((l19) < (l10))) && ((((2) * (l3)) + (1)) < (l9))) {
-				int2 l20 = int2(0);
-				l11 = true;
-				l20 = F4(uniforms, T0, T1, T2, T3, l3, l4);
-				l12 = (l20).x;
-				l15 = (l20).y;
-				l13 = F3(uniforms, T0, T1, T2, T3, (2) * (l3), l18);
-				l14 = F3(uniforms, T0, T1, T2, T3, ((2) * (l3)) + (1), l18);
-				l16 = F3(uniforms, T0, T1, T2, T3, (2) * (l3), l19);
-				l17 = F3(uniforms, T0, T1, T2, T3, ((2) * (l3)) + (1), l19);
-			}
-		} else {
-			int l18 = 0;
-			int l19 = 0;
-			l18 = (l9) / (2);
-			l19 = (l9) / (4);
-			if (((((2) * (l4)) + (1)) < (l10)) && ((l3) < ((l19) * (2)))) {
-				int2 l20 = int2(0);
-				int2 l21 = int2(0);
-				l11 = true;
-				l12 = F3(uniforms, T0, T1, T2, T3, l3, (2) * (l4));
-				l15 = F3(uniforms, T0, T1, T2, T3, (l18) + (l3), (2) * (l4));
-				l14 = F3(uniforms, T0, T1, T2, T3, l3, ((2) * (l4)) + (1));
-				l17 = F3(uniforms, T0, T1, T2, T3, (l18) + (l3), ((2) * (l4)) + (1));
-				l20 = F4(uniforms, T0, T1, T2, T3, (l3) / (2), l4);
-				l21 = F4(uniforms, T0, T1, T2, T3, (l19) + ((l3) / (2)), l4);
-				if (((l3) % (2)) == (0)) {
-					l13 = (l20).x;
-					l16 = (l21).x;
-				} else {
-					l13 = (l20).y;
+			l10 = (uniforms.U1).z;
+			l11 = (uniforms.U1).w;
+			l12 = false;
+			l13 = 0;
+			l14 = 0;
+			l15 = 0;
+			l16 = 0;
+			l17 = 0;
+			l18 = 0;
+			if ((uniforms.U0) == (1)) {
+				int l19 = 0;
+				int l20 = 0;
+				l19 = (((l7) / (8)) * (16)) + ((l7) % (8));
+				l20 = (l19) + (8);
+				if (((((l6) < (((l10) + (1)) / (2))) && ((l7) < (((l11) + (1)) / (2)))) && ((l20) < (l11))) && ((((2) * (l6)) + (1)) < (l10))) {
+					int2 l21 = int2(0);
+					l12 = true;
+					l21 = F4(uniforms, T0, T1, T2, T3, l6, l7);
+					l13 = (l21).x;
 					l16 = (l21).y;
+					l14 = F3(uniforms, T0, T1, T2, T3, (2) * (l6), l19);
+					l15 = F3(uniforms, T0, T1, T2, T3, ((2) * (l6)) + (1), l19);
+					l17 = F3(uniforms, T0, T1, T2, T3, (2) * (l6), l20);
+					l18 = F3(uniforms, T0, T1, T2, T3, ((2) * (l6)) + (1), l20);
+				}
+			} else {
+				int l19 = 0;
+				int l20 = 0;
+				l19 = (l10) / (2);
+				l20 = (l10) / (4);
+				if (((((2) * (l7)) + (1)) < (l11)) && ((l6) < ((l20) * (2)))) {
+					int2 l21 = int2(0);
+					int2 l22 = int2(0);
+					l12 = true;
+					l13 = F3(uniforms, T0, T1, T2, T3, l6, (2) * (l7));
+					l16 = F3(uniforms, T0, T1, T2, T3, (l19) + (l6), (2) * (l7));
+					l15 = F3(uniforms, T0, T1, T2, T3, l6, ((2) * (l7)) + (1));
+					l18 = F3(uniforms, T0, T1, T2, T3, (l19) + (l6), ((2) * (l7)) + (1));
+					l21 = F4(uniforms, T0, T1, T2, T3, (l6) / (2), l7);
+					l22 = F4(uniforms, T0, T1, T2, T3, (l20) + ((l6) / (2)), l7);
+					if (((l6) % (2)) == (0)) {
+						l14 = (l21).x;
+						l17 = (l22).x;
+					} else {
+						l14 = (l21).y;
+						l17 = (l22).y;
+					}
 				}
 			}
-		}
-		if (l11) {
-			if ((l5) == (0)) {
-				l7 = F7(uniforms, T0, T1, T2, T3, l7, l12, l13, l14);
-				l8 = F7(uniforms, T0, T1, T2, T3, l8, l15, l16, l17);
-			} else {
-				if ((l5) == (1)) {
-					l7 = l12;
-					l8 = l15;
+			if (l12) {
+				if ((l8) == (0)) {
+					l4 = F7(uniforms, T0, T1, T2, T3, l4, l13, l14, l15);
+					l5 = F7(uniforms, T0, T1, T2, T3, l5, l16, l17, l18);
 				} else {
-					if ((l5) == (2)) {
-						l7 = l13;
-						l8 = l16;
+					if ((l8) == (1)) {
+						l4 = l13;
+						l5 = l16;
 					} else {
-						l7 = l14;
-						l8 = l17;
+						if ((l8) == (2)) {
+							l4 = l14;
+							l5 = l17;
+						} else {
+							l4 = l15;
+							l5 = l18;
+						}
 					}
 				}
 			}
 		}
+		l3 = F1(uniforms, T0, T1, T2, T3, l1, l2);
 	}
-	l9 = ((uniforms.U2).x) * ((F1(uniforms, T0, T1, T2, T3, l1, l2)) - ((uniforms.U3).y));
-	l10 = (l7) - (128);
-	l11 = (l8) - (128);
-	l12 = F6(uniforms, T0, T1, T2, T3, (l9) + (((uniforms.U2).y) * (l11)));
-	l13 = F6(uniforms, T0, T1, T2, T3, ((l9) - (((uniforms.U2).z) * (l10))) - (((uniforms.U2).w) * (l11)));
-	l14 = F6(uniforms, T0, T1, T2, T3, (l9) + (((uniforms.U3).x) * (l10)));
-	return (float4(static_cast<float>(l12), static_cast<float>(l13), static_cast<float>(l14), 255.0)) / (255.0);
+	l6 = ((uniforms.U2).x) * ((l3) - ((uniforms.U3).y));
+	l7 = (l4) - (128);
+	l8 = (l5) - (128);
+	l9 = F6(uniforms, T0, T1, T2, T3, (l6) + (((uniforms.U2).y) * (l8)));
+	l10 = F6(uniforms, T0, T1, T2, T3, ((l6) - (((uniforms.U2).z) * (l7))) - (((uniforms.U2).w) * (l8)));
+	l11 = F6(uniforms, T0, T1, T2, T3, (l6) + (((uniforms.U3).x) * (l7)));
+	return (float4(static_cast<float>(l9), static_cast<float>(l10), static_cast<float>(l11), 255.0)) / (255.0);
 }
 
 float4 videoFragment(constant Uniforms& uniforms, texture2d<float> T0, texture2d<float> T1, texture2d<float> T2, texture2d<float> T3, float4 position) {

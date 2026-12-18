@@ -3,6 +3,8 @@
 package d3d11
 
 import (
+	"image"
+	"math/rand/v2"
 	"runtime"
 	"sync/atomic"
 	"syscall"
@@ -13,6 +15,7 @@ import (
 	"github.com/egoist/mygo/internal/gpu/gputest"
 	"github.com/egoist/mygo/internal/scene"
 	nativetex "github.com/egoist/mygo/internal/texture"
+	"github.com/egoist/mygo/internal/yuvvideo"
 )
 
 // TestDrawsVideoAsTheCPURenderer draws frames of video in NV12 from their
@@ -437,4 +440,647 @@ func createSharedSlot(t *testing.T, dev uintptr, w, h int) (tex, mutex, handle u
 		t.Fatalf("cannot share the texture: %#x", uint32(hr))
 	}
 	return tex, mutex, handle
+}
+
+func randomNV12Planes(rng *rand.Rand, w, h int) [2]scene.Plane {
+	var p [2]scene.Plane
+	for i, size := range [2][2]int{{w, h}, {2 * ((w + 1) / 2), (h + 1) / 2}} {
+		p[i].Stride = size[0] + 7
+		p[i].Pix = make([]byte, p[i].Stride*size[1])
+		for k := range p[i].Pix {
+			p[i].Pix[k] = byte(rng.IntN(256))
+		}
+	}
+	return p
+}
+
+func randomI420AsNV12(rng *rand.Rand, w, h int) (yuvvideo.Picture, [2]scene.Plane) {
+	cw, ch := (w+1)/2, (h+1)/2
+	yStride, cStride := w+5, cw+3
+	y := make([]byte, yStride*h)
+	cb := make([]byte, cStride*ch)
+	cr := make([]byte, cStride*ch)
+	for _, buf := range [][]byte{y, cb, cr} {
+		for k := range buf {
+			buf[k] = byte(rng.IntN(256))
+		}
+	}
+	nv12Chroma := make([]byte, 2*cw*ch)
+	for row := range ch {
+		for col := range cw {
+			nv12Chroma[row*2*cw+2*col] = cb[row*cStride+col]
+			nv12Chroma[row*2*cw+2*col+1] = cr[row*cStride+col]
+		}
+	}
+	cpuPic := yuvvideo.Picture{W: w, H: h, Y: y, Cb: cb, Cr: cr, YStride: yStride, CStride: cStride, CStep: 1}
+	planes := [2]scene.Plane{
+		{Pix: y, Stride: yStride},
+		{Pix: nv12Chroma, Stride: 2 * cw},
+	}
+	return cpuPic, planes
+}
+
+func randomAYUVPlane(rng *rand.Rand, w, h int) scene.Plane {
+	stride := 4*w + 12
+	pix := make([]byte, stride*h)
+	for k := range pix {
+		pix[k] = byte(rng.IntN(256))
+	}
+	return scene.Plane{Pix: pix, Stride: stride}
+}
+
+func tryCreateSharedVideoTexture(t *testing.T, dev, ctx uintptr, format uint32, w, h int, data []byte, pitch int) (handle uintptr, hr uintptr) {
+	t.Helper()
+	const (
+		miscSharedKeyedMutex = 0x100
+		miscSharedNTHandle   = 0x800
+		sharedRead           = 0x80000000
+		sharedWrite          = 1
+		createSharedHandle   = 13 // IDXGIResource1
+	)
+	iidIDXGIResource1 := guid{0x30961379, 0x4609, 0x4a41, [8]byte{0x99, 0x8e, 0x54, 0xfe, 0x56, 0x7e, 0xe0, 0xc1}}
+	desc := texture2DDesc{
+		Width: uint32(w), Height: uint32(h), MipLevels: 1, ArraySize: 1, Format: format, SampleCount: 1,
+		Usage: usageDefault, BindFlags: bindShaderResource, MiscFlags: miscSharedKeyedMutex | miscSharedNTHandle,
+	}
+	init := subresourceData{SysMem: uintptr(unsafe.Pointer(&data[0])), SysMemPitch: uint32(pitch)}
+	var tex uintptr
+	if hr = call(dev, devCreateTexture2D, uintptr(unsafe.Pointer(&desc)), uintptr(unsafe.Pointer(&init)), uintptr(unsafe.Pointer(&tex))); failed(hr) {
+		return 0, hr
+	}
+	defer free(&tex)
+	var mutex, res uintptr
+	if hr = call(tex, 0, uintptr(unsafe.Pointer(&iidIDXGIKeyedMutex)), uintptr(unsafe.Pointer(&mutex))); failed(hr) {
+		return 0, hr
+	}
+	defer free(&mutex)
+	if hr = call(tex, 0, uintptr(unsafe.Pointer(&iidIDXGIResource1)), uintptr(unsafe.Pointer(&res))); failed(hr) {
+		return 0, hr
+	}
+	defer free(&res)
+	if hr = call(res, createSharedHandle, 0, sharedRead|sharedWrite, 0, uintptr(unsafe.Pointer(&handle))); failed(hr) {
+		return 0, hr
+	}
+	// Seed keyed mutex key 0 on initial transition so OpenSharedResource1 acquires key 0.
+	if hr = call(mutex, keyedAcquireSync, 0, 1000); failed(hr) || hr == waitTimeout {
+		syscall.CloseHandle(syscall.Handle(handle))
+		t.Fatalf("producer AcquireSync failed: %#x", uint32(hr))
+	}
+	call(mutex, keyedReleaseSync, 0)
+	call(ctx, ctxFlush)
+	return handle, 0
+}
+
+// TestDrawsVideoUpdates verifies GPU drawVideo against yuvvideo.Draw
+// pixel-for-pixel across VideoYUV420 (NV12 and I420), VideoAVC444v1,
+// VideoAVC444v2, VideoAYUV444, partial scissor rects, multiple matrices, and
+// frame persistence.
+func TestDrawsVideoUpdates(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	const w, h = 64, 40
+	r, err := New(hiddenWindow(t, w, h))
+	if err != nil {
+		t.Skip("no Direct3D 11:", err)
+	}
+	defer r.Release()
+
+	rng := rand.New(rand.NewPCG(1, 2))
+	clearCol := scene.Color{R: 25, G: 50, B: 75, A: 255}
+	img := scene.NewImageRGBA(w, h, nil)
+	img.Video = &scene.Video{}
+	s := &scene.Scene{
+		Width:  w,
+		Height: h,
+		Clear:  clearCol,
+		Ops: []scene.Op{{
+			Kind:  scene.OpImage,
+			Rect:  scene.Rect{W: w, H: h},
+			Image: img,
+			Src:   scene.Rect{W: w, H: h},
+		}},
+	}
+	want := image.NewRGBA(image.Rect(0, 0, w, h))
+	var seq uint64
+
+	addNV12 := func(mode scene.VideoMode, mat scene.YUVMatrix, rects ...image.Rectangle) {
+		seq++
+		planes := randomNV12Planes(rng, w, h)
+		mainCPU := yuvvideo.NV12(w, h, planes[0], planes[1])
+		u := &scene.VideoUpdate{
+			Seq:    seq,
+			Mode:   mode,
+			Matrix: mat,
+			Main:   scene.VideoPicture{Surface: scene.Surface{Format: scene.SurfaceNV12, Planes: planes}, W: w, H: h},
+			Rects:  rects,
+		}
+		var auxCPU yuvvideo.Picture
+		if mode == scene.VideoAVC444v1 || mode == scene.VideoAVC444v2 {
+			auxPlanes := randomNV12Planes(rng, w, 48)
+			auxCPU = yuvvideo.NV12(w, 48, auxPlanes[0], auxPlanes[1])
+			u.Aux = scene.VideoPicture{Surface: scene.Surface{Format: scene.SurfaceNV12, Planes: auxPlanes}, W: w, H: 48}
+		}
+		img.Video.Updates = append(img.Video.Updates, u)
+		img.Changed()
+		for _, rc := range rects {
+			yuvvideo.Draw(want, mode, scene.VideoCoeffs(mat), &mainCPU, &auxCPU, rc)
+		}
+	}
+
+	addI420 := func(mat scene.YUVMatrix, rects ...image.Rectangle) {
+		seq++
+		mainCPU, planes := randomI420AsNV12(rng, w, h)
+		u := &scene.VideoUpdate{
+			Seq:    seq,
+			Mode:   scene.VideoYUV420,
+			Matrix: mat,
+			Main:   scene.VideoPicture{Surface: scene.Surface{Format: scene.SurfaceNV12, Planes: planes}, W: w, H: h},
+			Rects:  rects,
+		}
+		img.Video.Updates = append(img.Video.Updates, u)
+		img.Changed()
+		for _, rc := range rects {
+			yuvvideo.Draw(want, scene.VideoYUV420, scene.VideoCoeffs(mat), &mainCPU, nil, rc)
+		}
+	}
+
+	addAYUV := func(mat scene.YUVMatrix, rects ...image.Rectangle) {
+		seq++
+		plane := randomAYUVPlane(rng, w, h)
+		mainCPU := yuvvideo.AYUV(w, h, plane)
+		u := &scene.VideoUpdate{
+			Seq:    seq,
+			Mode:   scene.VideoAYUV444,
+			Matrix: mat,
+			Main:   scene.VideoPicture{Surface: scene.Surface{Format: scene.SurfaceAYUV, Planes: [2]scene.Plane{plane}}, W: w, H: h},
+			Rects:  rects,
+		}
+		img.Video.Updates = append(img.Video.Updates, u)
+		img.Changed()
+		for _, rc := range rects {
+			yuvvideo.Draw(want, scene.VideoAYUV444, scene.VideoCoeffs(mat), &mainCPU, nil, rc)
+		}
+	}
+
+	check := func(name string) {
+		t.Helper()
+		if err := r.draw(s); err != nil {
+			t.Fatalf("%s: draw: %v", name, err)
+		}
+		pix, stride := r.readBack(t)
+		for y := range h {
+			for x := range w {
+				o := want.PixOffset(x, y)
+				wr, wg, wb, wa := want.Pix[o], want.Pix[o+1], want.Pix[o+2], want.Pix[o+3]
+				if wa == 0 {
+					wr, wg, wb = clearCol.R, clearCol.G, clearCol.B
+				}
+				got := pix[y*stride+x*4:][:4] // BGRA
+				if got[2] != wr || got[1] != wg || got[0] != wb || got[3] != 255 {
+					t.Fatalf("%s at (%d,%d): got RGBA(%d,%d,%d,%d), want RGBA(%d,%d,%d,255)",
+						name, x, y, got[2], got[1], got[0], got[3], wr, wg, wb)
+				}
+			}
+		}
+	}
+
+	// Partial scissor rects leave untouched background equal to clearCol.
+	addNV12(scene.VideoYUV420, scene.BT709+scene.FullRange, image.Rect(4, 2, 24, 18))
+	check("yuv420-nv12-partial")
+
+	// I420-interleaved NV12 in another partial rect preserves prior rect & untouched background.
+	addI420(scene.BT601, image.Rect(28, 10, 56, 30))
+	check("yuv420-i420-partial")
+
+	// AVC444v1 and AVC444v2 queued together in overlapping & boundary-clipped rects.
+	addNV12(scene.VideoAVC444v1, scene.BT709+scene.FullRange, image.Rect(3, 1, 31, 21))
+	addNV12(scene.VideoAVC444v2, scene.BT2020, image.Rect(20, 15, 70, 44), image.Rect(1, 28, 15, 37))
+	check("avc444-v1-v2")
+
+	// AYUV 4:4:4 partial rect preserves previous AVC444/NV12/background pixels elsewhere.
+	addAYUV(scene.BT709+scene.FullRange, image.Rect(10, 6, 46, 28))
+	check("ayuv444-partial")
+
+	// Full-frame AYUV update with BT2020+FullRange covers everything.
+	addAYUV(scene.BT2020+scene.FullRange, image.Rect(0, 0, w, h))
+	check("ayuv444-full")
+
+	if img.Video.Drawn != seq {
+		t.Fatalf("img.Video.Drawn = %d, want %d", img.Video.Drawn, seq)
+	}
+
+	// Clearing updates preserves previously rendered GPU texture contents.
+	img.Video.Updates = nil
+	img.Changed()
+	check("persist-after-clear")
+
+	if tex := r.images[img.ID()]; tex == nil || !tex.video {
+		t.Fatal("image does not hold a persistent GPU video target texture")
+	}
+
+	// Switching away from Video restores normal RGBA upload on the same scene.Image.
+	pix := make([]byte, w*h*4)
+	for i := 0; i < len(pix); i += 4 {
+		pix[i], pix[i+1], pix[i+2], pix[i+3] = 90, 120, 150, 255
+	}
+	img.Video = nil
+	img.Pix = pix
+	img.Changed()
+	if err := r.draw(s); err != nil {
+		t.Fatalf("rgba after video: draw: %v", err)
+	}
+	if tex := r.images[img.ID()]; tex == nil || tex.video || tex.rtv != 0 {
+		t.Fatal("image retained video target after switching to RGBA")
+	}
+	out, stride := r.readBack(t)
+	if got := out[10*stride+10*4:][:4]; got[2] != 90 || got[1] != 120 || got[0] != 150 || got[3] != 255 {
+		t.Fatalf("rgba after video at (10,10) = RGBA(%d,%d,%d,%d), want (90,120,150,255)", got[2], got[1], got[0], got[3])
+	}
+}
+
+// TestDrawsVideoUpdatesShared verifies drawVideo opening DXGI NT shared handles
+// via OpenSharedResource1 and IDXGIKeyedMutex across NV12 (VideoYUV420,
+// VideoAVC444v2) and AYUV (R8G8B8A8_UNORM and AYUV when supported).
+func TestDrawsVideoUpdatesShared(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	const w, h = 64, 48
+	r, err := New(hiddenWindow(t, w, h))
+	if err != nil {
+		t.Skip("no Direct3D 11:", err)
+	}
+	defer r.Release()
+
+	dev, ctx := newProducerDeviceOnLUID(t)
+	defer free(&dev)
+	defer free(&ctx)
+
+	rng := rand.New(rand.NewPCG(9, 10))
+	clearCol := scene.Color{R: 12, G: 34, B: 56, A: 255}
+	img := scene.NewImageRGBA(w, h, nil)
+	img.Video = &scene.Video{}
+	s := &scene.Scene{
+		Width:  w,
+		Height: h,
+		Clear:  clearCol,
+		Ops: []scene.Op{{
+			Kind:  scene.OpImage,
+			Rect:  scene.Rect{W: w, H: h},
+			Image: img,
+			Src:   scene.Rect{W: w, H: h},
+		}},
+	}
+	want := image.NewRGBA(image.Rect(0, 0, w, h))
+
+	var handles []uintptr
+	defer func() {
+		for _, hnd := range handles {
+			syscall.CloseHandle(syscall.Handle(hnd))
+		}
+	}()
+
+	makeSharedNV12 := func(pw, ph int) (scene.VideoPicture, yuvvideo.Picture, uintptr) {
+		cw, ch := pw/2, ph/2
+		yStride, cStride := pw, pw
+		buf := make([]byte, pw*ph+pw*ch)
+		for i := range buf {
+			buf[i] = byte(rng.IntN(256))
+		}
+		hnd, hr := tryCreateSharedVideoTexture(t, dev, ctx, formatNV12, pw, ph, buf, pw)
+		if hr != 0 {
+			return scene.VideoPicture{}, yuvvideo.Picture{}, hr
+		}
+		handles = append(handles, hnd)
+		p := scene.VideoPicture{
+			Surface: scene.Surface{Format: scene.SurfaceNV12, Native: hnd, NativeID: scene.NextNativeID()},
+			W:       pw,
+			H:       ph,
+		}
+		cpu := yuvvideo.NV12(pw, ph, scene.Plane{Pix: buf[:pw*ph], Stride: yStride}, scene.Plane{Pix: buf[pw*ph : pw*ph+2*cw*ch], Stride: cStride})
+		return p, cpu, 0
+	}
+
+	makeSharedRGBAorAYUV := func(dxgiFmt uint32, pw, ph int) (scene.VideoPicture, yuvvideo.Picture, uintptr) {
+		buf := make([]byte, 4*pw*ph)
+		for i := range buf {
+			buf[i] = byte(rng.IntN(256))
+		}
+		hnd, hr := tryCreateSharedVideoTexture(t, dev, ctx, dxgiFmt, pw, ph, buf, 4*pw)
+		if hr != 0 {
+			return scene.VideoPicture{}, yuvvideo.Picture{}, hr
+		}
+		handles = append(handles, hnd)
+		p := scene.VideoPicture{
+			Surface: scene.Surface{Format: scene.SurfaceAYUV, Native: hnd, NativeID: scene.NextNativeID()},
+			W:       pw,
+			H:       ph,
+		}
+		cpu := yuvvideo.AYUV(pw, ph, scene.Plane{Pix: buf, Stride: 4 * pw})
+		return p, cpu, 0
+	}
+
+	check := func(name string) {
+		t.Helper()
+		if err := r.draw(s); err != nil {
+			t.Fatalf("%s: draw: %v", name, err)
+		}
+		pix, stride := r.readBack(t)
+		for y := range h {
+			for x := range w {
+				o := want.PixOffset(x, y)
+				wr, wg, wb, wa := want.Pix[o], want.Pix[o+1], want.Pix[o+2], want.Pix[o+3]
+				if wa == 0 {
+					wr, wg, wb = clearCol.R, clearCol.G, clearCol.B
+				}
+				got := pix[y*stride+x*4:][:4]
+				if got[2] != wr || got[1] != wg || got[0] != wb || got[3] != 255 {
+					t.Fatalf("%s at (%d,%d): got RGBA(%d,%d,%d,%d), want RGBA(%d,%d,%d,255)",
+						name, x, y, got[2], got[1], got[0], got[3], wr, wg, wb)
+				}
+			}
+		}
+		if len(r.video.acquired) != 0 {
+			t.Fatalf("%s: renderer left %d keyed mutexes acquired", name, len(r.video.acquired))
+		}
+	}
+
+	var seq uint64
+	// 1. Shared RGBA8 as packed AYUV (always supported on D3D11 shared NT handles).
+	ayuvPic, ayuvCPU, hr := makeSharedRGBAorAYUV(formatR8G8B8A8Unorm, w, h)
+	if hr != 0 {
+		t.Fatalf("cannot create shared R8G8B8A8_UNORM texture: %#x", uint32(hr))
+	}
+	seq++
+	rc := image.Rect(4, 4, 30, 24)
+	img.Video.Updates = append(img.Video.Updates, &scene.VideoUpdate{
+		Seq: seq, Mode: scene.VideoAYUV444, Matrix: scene.BT709 + scene.FullRange,
+		Main: ayuvPic, Rects: []image.Rectangle{rc},
+	})
+	img.Changed()
+	yuvvideo.Draw(want, scene.VideoAYUV444, scene.VideoCoeffs(scene.BT709+scene.FullRange), &ayuvCPU, nil, rc)
+	check("shared-ayuv-rgba8")
+	t.Log("shared-ayuv-rgba8: OK")
+
+	// 2. Shared DXGI_FORMAT_AYUV when the driver supports sharing it.
+	if dxvaPic, dxvaCPU, hr := makeSharedRGBAorAYUV(formatAYUV, w, h); hr == 0 {
+		seq++
+		rc2 := image.Rect(28, 6, 60, 26)
+		img.Video.Updates = append(img.Video.Updates, &scene.VideoUpdate{
+			Seq: seq, Mode: scene.VideoAYUV444, Matrix: scene.BT601,
+			Main: dxvaPic, Rects: []image.Rectangle{rc2},
+		})
+		img.Changed()
+		yuvvideo.Draw(want, scene.VideoAYUV444, scene.VideoCoeffs(scene.BT601), &dxvaCPU, nil, rc2)
+		check("shared-ayuv-dxgi")
+		t.Log("shared-ayuv-dxgi: OK")
+	} else {
+		t.Logf("shared-ayuv-dxgi: skipped on driver (hr=%#x)", uint32(hr))
+	}
+
+	// 3. Shared DXGI_FORMAT_NV12 for VideoYUV420 and VideoAVC444v2 when supported by the adapter.
+	if mPic, mCPU, hr := makeSharedNV12(w, h); hr == 0 {
+		seq++
+		rc3 := image.Rect(0, 24, 32, h)
+		img.Video.Updates = append(img.Video.Updates, &scene.VideoUpdate{
+			Seq: seq, Mode: scene.VideoYUV420, Matrix: scene.BT709 + scene.FullRange,
+			Main: mPic, Rects: []image.Rectangle{rc3},
+		})
+		img.Changed()
+		yuvvideo.Draw(want, scene.VideoYUV420, scene.VideoCoeffs(scene.BT709+scene.FullRange), &mCPU, nil, rc3)
+		check("shared-nv12-420")
+		surfImg := scene.NewImageRGBA(w, h, nil)
+		surfImg.Surface = &mPic.Surface
+		if got := r.chromaView(surfImg); got == 0 {
+			t.Fatal("chromaView returned 0 for shared NV12 surface with NativeID")
+		}
+		tmpSurf := scene.Surface{Format: scene.SurfaceNV12, Native: mPic.Surface.Native}
+		tmpImg := scene.NewImageRGBA(w, h, nil)
+		tmpImg.Surface = &tmpSurf
+		t1 := r.openShared(&tmpSurf)
+		t2 := r.openShared(&tmpSurf)
+		if t1 == nil || t2 != t1 || len(r.video.tempShared) != 1 || len(r.video.acquired) != 1 {
+			r.releaseShared()
+			t.Fatalf("repeated openShared with NativeID==0: t1=%p t2=%p tempShared=%d acquired=%d", t1, t2, len(r.video.tempShared), len(r.video.acquired))
+		}
+		if got := r.chromaView(tmpImg); got == 0 || got != t1.chroma.srv {
+			r.releaseShared()
+			t.Fatalf("chromaView for temp shared NV12 = %#x, want %#x", got, t1.chroma.srv)
+		}
+		r.releaseShared()
+		t.Log("shared-nv12-420: OK")
+
+		if aPic, aCPU, hr := makeSharedNV12(w, h); hr == 0 {
+			seq++
+			rc4 := image.Rect(32, 24, w, h)
+			img.Video.Updates = append(img.Video.Updates, &scene.VideoUpdate{
+				Seq: seq, Mode: scene.VideoAVC444v2, Matrix: scene.BT709 + scene.FullRange,
+				Main: mPic, Aux: aPic, Rects: []image.Rectangle{rc4},
+			})
+			img.Changed()
+			yuvvideo.Draw(want, scene.VideoAVC444v2, scene.VideoCoeffs(scene.BT709+scene.FullRange), &mCPU, &aCPU, rc4)
+			check("shared-nv12-avc444v2")
+			t.Log("shared-nv12-avc444v2: OK")
+		} else {
+			t.Logf("shared-nv12-avc444v2 aux: skipped (hr=%#x)", uint32(hr))
+		}
+	} else {
+		t.Logf("shared-nv12: skipped on driver (hr=%#x)", uint32(hr))
+	}
+}
+
+// TestOpenSharedRepeatedZeroNativeID verifies that repeating a SharedHandle
+// with NativeID == 0 within the same frame reuses the tempShared entry and
+// already-acquired keyed mutex instead of opening a second COM pointer and
+// deadlocking on acquireTimeout.
+func TestOpenSharedRepeatedZeroNativeID(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	const w, h = 64, 48
+	r, err := New(hiddenWindow(t, w, h))
+	if err != nil {
+		t.Skip("no Direct3D 11:", err)
+	}
+	defer r.Release()
+
+	dev, ctx := newProducerDeviceOnLUID(t)
+	defer free(&dev)
+	defer free(&ctx)
+
+	rng := rand.New(rand.NewPCG(11, 12))
+	buf := make([]byte, 4*w*h)
+	for i := range buf {
+		buf[i] = byte(rng.IntN(256))
+	}
+	hnd, hr := tryCreateSharedVideoTexture(t, dev, ctx, formatR8G8B8A8Unorm, w, h, buf, 4*w)
+	if hr != 0 {
+		t.Fatalf("cannot create shared R8G8B8A8_UNORM texture: %#x", uint32(hr))
+	}
+	defer syscall.CloseHandle(syscall.Handle(hnd))
+
+	surf := scene.Surface{Format: scene.SurfaceAYUV, Native: hnd, NativeID: 0}
+	t1 := r.openShared(&surf)
+	t2 := r.openShared(&surf)
+	if t1 == nil || t2 != t1 || len(r.video.tempShared) != 1 || len(r.video.acquired) != 1 {
+		r.releaseShared()
+		t.Fatalf("repeated openShared(NativeID=0): t1=%p t2=%p tempShared=%d acquired=%d",
+			t1, t2, len(r.video.tempShared), len(r.video.acquired))
+	}
+	r.releaseShared()
+
+	clearCol := scene.Color{R: 12, G: 34, B: 56, A: 255}
+	img := scene.NewImageRGBA(w, h, nil)
+	img.Video = &scene.Video{}
+	rc1 := image.Rect(2, 4, 26, 22)
+	rc2 := image.Rect(34, 18, 60, 40)
+	pic := scene.VideoPicture{Surface: surf, W: w, H: h}
+	img.Video.Updates = []*scene.VideoUpdate{
+		{Seq: 1, Mode: scene.VideoAYUV444, Matrix: scene.BT709 + scene.FullRange, Main: pic, Rects: []image.Rectangle{rc1}},
+		{Seq: 2, Mode: scene.VideoAYUV444, Matrix: scene.BT601, Main: pic, Rects: []image.Rectangle{rc2}},
+	}
+	img.Changed()
+	s := &scene.Scene{
+		Width:  w,
+		Height: h,
+		Clear:  clearCol,
+		Ops: []scene.Op{{
+			Kind:  scene.OpImage,
+			Rect:  scene.Rect{W: w, H: h},
+			Image: img,
+			Src:   scene.Rect{W: w, H: h},
+		}},
+	}
+	if err := r.draw(s); err != nil {
+		t.Fatalf("draw: %v", err)
+	}
+	if len(r.video.tempShared) != 0 || len(r.video.acquired) != 0 {
+		t.Fatalf("after draw: tempShared=%d acquired=%d, want 0, 0", len(r.video.tempShared), len(r.video.acquired))
+	}
+	cpu := yuvvideo.AYUV(w, h, scene.Plane{Pix: buf, Stride: 4 * w})
+	want := image.NewRGBA(image.Rect(0, 0, w, h))
+	yuvvideo.Draw(want, scene.VideoAYUV444, scene.VideoCoeffs(scene.BT709+scene.FullRange), &cpu, nil, rc1)
+	yuvvideo.Draw(want, scene.VideoAYUV444, scene.VideoCoeffs(scene.BT601), &cpu, nil, rc2)
+	pix, stride := r.readBack(t)
+	for y := range h {
+		for x := range w {
+			o := want.PixOffset(x, y)
+			wr, wg, wb, wa := want.Pix[o], want.Pix[o+1], want.Pix[o+2], want.Pix[o+3]
+			if wa == 0 {
+				wr, wg, wb = clearCol.R, clearCol.G, clearCol.B
+			}
+			got := pix[y*stride+x*4:][:4]
+			if got[2] != wr || got[1] != wg || got[0] != wb || got[3] != 255 {
+				t.Fatalf("at (%d,%d): got RGBA(%d,%d,%d,%d), want RGBA(%d,%d,%d,255)",
+					x, y, got[2], got[1], got[0], got[3], wr, wg, wb)
+			}
+		}
+	}
+}
+
+// TestUpdateDirtyPartialUpload verifies that D3D11 imageView uses D3D11_BOX
+// partial UpdateSubresource uploads when t.ver+1 == img.Version() and
+// len(img.Dirty) > 0, leaving untouched GPU texels preserved even if CPU pixels
+// outside Dirty changed, and falls back to full upload on skipped versions,
+// Changed(), and >32 rects coalesced to their bounding box.
+func TestUpdateDirtyPartialUpload(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	const w, h = 64, 48
+	r, err := New(hiddenWindow(t, w, h))
+	if err != nil {
+		t.Skip("no Direct3D 11:", err)
+	}
+	defer r.Release()
+
+	fillRect := func(pix []byte, rc image.Rectangle, cr, cg, cb byte) {
+		for y := rc.Min.Y; y < rc.Max.Y; y++ {
+			for x := rc.Min.X; x < rc.Max.X; x++ {
+				o := (y*w + x) * 4
+				pix[o], pix[o+1], pix[o+2], pix[o+3] = cr, cg, cb, 255
+			}
+		}
+	}
+	checkPixel := func(step string, pix []byte, stride, x, y int, wr, wg, wb byte) {
+		t.Helper()
+		got := pix[y*stride+x*4:][:4] // BGRA
+		if got[2] != wr || got[1] != wg || got[0] != wb || got[3] != 255 {
+			t.Fatalf("%s at (%d,%d): got RGBA(%d,%d,%d,%d), want RGBA(%d,%d,%d,255)",
+				step, x, y, got[2], got[1], got[0], got[3], wr, wg, wb)
+		}
+	}
+
+	buf := make([]byte, w*h*4)
+	fillRect(buf, image.Rect(0, 0, w, h), 20, 40, 80)
+	img := scene.NewImageRGBA(w, h, buf)
+	s := &scene.Scene{
+		Width:  w,
+		Height: h,
+		Ops: []scene.Op{{
+			Kind:  scene.OpImage,
+			Rect:  scene.Rect{W: w, H: h},
+			Image: img,
+			Src:   scene.Rect{W: w, H: h},
+		}},
+	}
+	if err := r.draw(s); err != nil {
+		t.Fatal(err)
+	}
+	out, stride := r.readBack(t)
+	checkPixel("initial", out, stride, 2, 2, 20, 40, 80)
+	checkPixel("initial", out, stride, 10, 10, 20, 40, 80)
+
+	// Mutate r1, r2 AND silently mutate (1,1)-(4,4) outside Dirty rects.
+	r1 := image.Rect(6, 4, 22, 18)
+	r2 := image.Rect(36, 24, 58, 42)
+	fillRect(buf, r1, 220, 30, 40)
+	fillRect(buf, r2, 40, 200, 70)
+	fillRect(buf, image.Rect(1, 1, 4, 4), 255, 255, 255)
+	img.ChangedDirty([]image.Rectangle{r1, r2})
+	if err := r.draw(s); err != nil {
+		t.Fatal(err)
+	}
+	out, stride = r.readBack(t)
+	checkPixel("partial-r1", out, stride, 10, 10, 220, 30, 40)
+	checkPixel("partial-r2", out, stride, 45, 30, 40, 200, 70)
+	// Outside Dirty must keep OLD GPU pixel (20,40,80), not the silent CPU write!
+	checkPixel("partial-outside", out, stride, 2, 2, 20, 40, 80)
+
+	// More than 32 dirty rects coalesce to their bounding box.
+	var many []image.Rectangle
+	for i := range 40 {
+		x, y := 8+(i%8)*6, 6+(i/8)*6
+		rc := image.Rect(x, y, x+2, y+2)
+		fillRect(buf, rc, 180, 90, 210)
+		many = append(many, rc)
+	}
+	img.ChangedDirty(many)
+	if err := r.draw(s); err != nil {
+		t.Fatal(err)
+	}
+	out, stride = r.readBack(t)
+	checkPixel("coalesced-in", out, stride, 8, 6, 180, 90, 210)
+	checkPixel("coalesced-in-last", out, stride, 8+7*6+1, 6+4*6+1, 180, 90, 210)
+	// (2,2) is outside the coalesced bounding box [8,6..52,32], so it still keeps (20,40,80)!
+	checkPixel("coalesced-outside", out, stride, 2, 2, 20, 40, 80)
+
+	// Skipped frame version (t.ver+1 != img.Version()) triggers full upload.
+	img.ChangedDirty([]image.Rectangle{r1})
+	img.ChangedDirty([]image.Rectangle{r1})
+	if err := r.draw(s); err != nil {
+		t.Fatal(err)
+	}
+	out, stride = r.readBack(t)
+	checkPixel("skipped-version-full", out, stride, 2, 2, 255, 255, 255)
+
+	// Changed() (len(Dirty) == 0) triggers full upload.
+	fillRect(buf, image.Rect(1, 1, 4, 4), 11, 22, 33)
+	img.Changed()
+	if err := r.draw(s); err != nil {
+		t.Fatal(err)
+	}
+	out, stride = r.readBack(t)
+	checkPixel("changed-full", out, stride, 2, 2, 11, 22, 33)
 }

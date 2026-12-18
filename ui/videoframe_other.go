@@ -1,13 +1,17 @@
-//go:build !darwin
+//go:build !darwin && !windows
 
 package ui
 
 import "github.com/egoist/mygo/internal/yuvvideo"
 
-// Pixel buffers are macOS's (CoreVideo). Variables, which tests replace.
+// Pixel buffers are macOS's (CoreVideo) and shared handles are Windows's.
+// Variables, which tests replace.
 var (
 	checkPixelBuffer = func(*VideoPicture) {
 		panic("ui: a VideoPicture's PixelBuffer is macOS's")
+	}
+	checkSharedHandle = func(*VideoPicture) {
+		panic("ui: a VideoPicture's SharedHandle is Windows's")
 	}
 	enableVideo        = func() {}
 	retainPixelBuffer  = func(uintptr) {}
