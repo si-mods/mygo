@@ -89,7 +89,10 @@ type Options struct {
 	// old layout before zsh redraws it, including right and multiline prompts.
 	// User startup files are sourced normally and are never modified. Other
 	// local shells are unchanged. With Conn, the source must supply OSC 133
-	// prompt markers and redraw its prompt on resize.
+	// markers and redraw its prompt on resize. A command start followed by
+	// a fresh prompt on the main screen also clears any modes the job left on.
+	// The local zsh also reports its working directory (OSC 7) for Dir and
+	// OnDirChange, at each prompt and when it changes.
 	ShellIntegration bool
 	// Conn connects the terminal to something other than a program, such
 	// as a remote shell: what the terminal reads from it shows, and what
@@ -156,9 +159,9 @@ type Options struct {
 	OptionAsAlt bool
 	// CopyOnSelect copies what the pointer selects as the selection
 	// ends, and what Select All selects: CopyOnSelectClipboard to the
-	// clipboard, as Ghostty's copy-on-select = clipboard. Ghostty's
-	// primary, the selection clipboard of Linux, is not there: ui has
-	// none. SetCopyOnSelect changes it.
+	// clipboard, as Ghostty's copy-on-select = clipboard. On Linux the
+	// selection is always offered as PRIMARY too, as Ghostty's default
+	// copy-on-select = true. SetCopyOnSelect changes it.
 	CopyOnSelect CopyOnSelect
 	// Keybinds bind keys to actions over DefaultKeybinds, as Ghostty's
 	// keybind option: a binding replaces the defaults of its key and
@@ -170,12 +173,21 @@ type Options struct {
 	// RightClick is what a secondary click does, as Ghostty's
 	// right-click-action: show the context menu when zero. A program that
 	// takes the mouse gets the click instead, unless Shift is held.
+	// SetRightClick changes it.
 	RightClick RightClickAction
 	// NoMouseReporting disables reporting pointer and wheel events to
 	// programs that ask for them, as Ghostty's mouse-reporting = false:
 	// dragging selects text and the wheel scrolls without holding Shift.
 	// SetMouseReporting and ToggleMouseReporting change it.
 	NoMouseReporting bool
+	// ContextMenu lets the app add items after the terminal's own.
+	// It runs on the main thread when the terminal builds its context
+	// menu, after Clear. The app can add a separator with m.Separator().
+	ContextMenu func(m *ui.Menu)
+	// MiddleClickPaste pastes the clipboard on a middle-button press
+	// through the same path as the paste keys and clears the selection.
+	// A program that takes the mouse gets the click unless Shift is held.
+	MiddleClickPaste bool
 	// NoClipboardWrite keeps programs from writing to the clipboard (OSC
 	// 52, OSC 5522), as Ghostty's clipboard-write = deny. Writes go
 	// through unless it is set; reads are governed by ClipboardRead.
@@ -232,6 +244,34 @@ type Options struct {
 	// progress of no known amount and 4 paused; percent is 0 to 100, or -1
 	// when the report gives none. A full reset removes it.
 	OnProgress func(state, percent int)
+	// OnDirChange reports the first working directory set by OSC 7 and
+	// subsequent changes, with the same decoded path as Terminal.Dir. A
+	// reset (RIS) or an empty OSC 7 clears Dir without a call, and the
+	// directory reported again after it is no change. It runs after
+	// parsing, on the terminal's reader goroutine or within Feed. Calls to
+	// the terminal are safe in it.
+	OnDirChange func(dir string)
+	// OnShellStatus enables observation of OSC 133 and reports changes to
+	// ShellStatus after an output chunk has been parsed. A chunk may contain
+	// several markers. It runs unlocked on the terminal's reader goroutine
+	// or within Feed. Calls may nest or overlap, so ShellStatus may already
+	// differ from the callback's snapshot. Use OnExit or Done for the end
+	// of the session.
+	OnShellStatus func(status ShellStatus)
+	// OnProgramStatus enables OSC 7501 reports and answers queries from
+	// programs. It receives a copy of ProgramStatuses when the final set
+	// changes after a chunk of output or at session end, empty when the
+	// last record goes away. It runs unlocked as OnShellStatus does.
+	// Calls may nest or overlap, so ProgramStatuses may already differ
+	// from the callback's snapshot.
+	OnProgramStatus func(statuses []ProgramStatus)
+	// OnResize reports changes to the columns or rows returned by Size.
+	// It runs synchronously on the main thread for a view, or in the
+	// caller of Resize or ResizePixels, with the terminal unlocked.
+	// Calls may nest or run concurrently and arrive out of order.
+	// The arguments give the size at the change. Size may already
+	// differ. Close does not wait for calls from earlier changes.
+	OnResize func(cols, rows int)
 	// OnPasteStatus tells how a paste goes that a program reads itself
 	// (mode 5522, see PasteData), on a goroutine of the terminal: offered,
 	// then sending as the program reads, then sent; or not taken when the
@@ -465,7 +505,7 @@ type RightClickAction int
 
 const (
 	// RightClickContextMenu shows the context menu: Copy, Paste, Select
-	// All and Clear.
+	// All, Clear and any items added by Options.ContextMenu.
 	RightClickContextMenu RightClickAction = iota
 	// RightClickPaste lets go of the selection and pastes.
 	RightClickPaste
@@ -587,6 +627,7 @@ type Terminal struct {
 	events         events
 	closed         bool
 	clipOut        []string // what programs copied, for the view to write
+	lastDir        string   // the directory OnDirChange last reported
 
 	// input follows ConPTY's win32-input-mode (DEC private mode 9001),
 	// which keys are sent in while it is on (encodeWin32Key).
@@ -660,6 +701,9 @@ type Terminal struct {
 	// find is the search, while one goes (Search).
 	find search
 
+	// hovered is the link shown by the view, guarded by mu.
+	hovered hoveredLink
+
 	// curTheme is the view's theme, for the program's questions; t.mu
 	// guards it. v is the view's state, on the main thread.
 	curTheme *Theme
@@ -688,6 +732,9 @@ func New(opts Options) (*Terminal, error) {
 	}
 	opts.Font.Features = append([]string(nil), opts.Font.Features...)
 	t := &Terminal{opts: opts, reflowPreview: opts.ReflowPreview, done: make(chan struct{})}
+	if opts.OnProgramStatus != nil {
+		t.prompt.programs = &programTracker{}
+	}
 	t.binds = keybinds(&opts)
 	t.size = gridSize{80, 24, 8, 16}
 	var err error
@@ -942,15 +989,56 @@ func (t *Terminal) write(p []byte) {
 	var ev events
 	var title string
 	redraw := true
+	var dir string
+	var oldShell, shell ShellStatus
+	var programVersion uint64
+	onDirChange := t.opts.OnDirChange
+	onShellStatus := t.opts.OnShellStatus
 	if t.term != nil {
-		if t.opts.ShellIntegration {
-			t.prompt.feed(p)
-		}
 		t.resetLeftModes()
 		if runtime.GOOS == "windows" {
 			t.input.track(p)
 		}
+		if t.opts.ShellIntegration || onShellStatus != nil || t.prompt.programs != nil {
+			oldShell = t.prompt.status
+			var resume func(int) bool
+			written := 0
+			writeThrough := func(end int) {
+				t.term.Write(p[written:end])
+				written = end
+			}
+			if t.opts.ShellIntegration && t.opts.Conn != nil {
+				resume = func(end int) bool {
+					// Apply the reset at the mark in the stream. The output
+					// after it can set modes of its own in the same read.
+					writeThrough(end)
+					if t.term.AltScreen() {
+						return false
+					}
+					t.term.Write([]byte(leftModes))
+					return true
+				}
+			}
+			t.prompt.feed(p, resume, func(end int) {
+				// Device attributes and other replies must stay in order
+				// on either side of a program's query.
+				writeThrough(end)
+				t.in.push([]byte(programReply))
+			})
+			if t.prompt.programs != nil {
+				programVersion = t.prompt.programs.changes()
+			}
+			shell = t.prompt.status
+			p = p[written:]
+		}
 		t.term.Write(p)
+		if onDirChange != nil {
+			// Compared with the last one reported, not the one before this
+			// chunk, so that a directory cleared and set again is no change.
+			if d := fileURLPath(t.term.Pwd()); d != "" && d != t.lastDir {
+				t.lastDir, dir = d, d
+			}
+		}
 		ev, t.events = t.events, events{}
 		if ev.title {
 			title = t.term.Title()
@@ -968,6 +1056,15 @@ func (t *Terminal) write(p []byte) {
 	}
 	t.mu.Unlock()
 	t.fire(ev, title)
+	if dir != "" {
+		onDirChange(dir)
+	}
+	if onShellStatus != nil && shell != oldShell {
+		onShellStatus(shell)
+	}
+	if programVersion != 0 {
+		t.notifyProgramStatus(programVersion)
+	}
 	if redraw {
 		t.redraw()
 	}
@@ -1049,6 +1146,15 @@ func (t *Terminal) finish() {
 		if t.shellDir != "" {
 			os.RemoveAll(t.shellDir)
 		}
+		if programs := t.prompt.programs; programs != nil {
+			t.mu.Lock()
+			programs.expire()
+			version := programs.changes()
+			t.mu.Unlock()
+			if version != 0 {
+				t.notifyProgramStatus(version)
+			}
+		}
 		close(t.done)
 		t.in.close()
 		if t.opts.OnExit != nil {
@@ -1066,6 +1172,21 @@ func (t *Terminal) Done() <-chan struct{} { return t.done }
 // could not start.
 func (t *Terminal) ExitCode() int { return int(t.code.Load()) }
 
+// ShellStatus returns the last OSC 133 status reported by the shell.
+// Set OnShellStatus to track the markers of any shell; ShellIntegration
+// alone tracks a local zsh or a Conn. The zero status means no activity was
+// reported. Use Done to check whether the terminal's session ended. A
+// terminal fed by a Mirror gets the markers of its drawing, not the
+// shell's: read the status of the terminal the Mirror is of.
+func (t *Terminal) ShellStatus() ShellStatus {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !t.opts.ShellIntegration && t.opts.OnShellStatus == nil {
+		return ShellStatus{}
+	}
+	return t.prompt.status
+}
+
 // Title returns the title the program set (OSC 0, OSC 2).
 func (t *Terminal) Title() string {
 	t.mu.Lock()
@@ -1076,8 +1197,8 @@ func (t *Terminal) Title() string {
 	return t.term.Title()
 }
 
-// Dir returns the working directory the shell reported (OSC 7, which the
-// shells of macOS report), or "".
+// Dir returns the working directory the shell reported (OSC 7, which zsh
+// reports with ShellIntegration), or "".
 func (t *Terminal) Dir() string {
 	t.mu.Lock()
 	pwd := ""
@@ -1164,6 +1285,13 @@ func (t *Terminal) ToggleMouseReporting() bool {
 	return on
 }
 
+// SetRightClick changes what a secondary click does, as Options.RightClick.
+func (t *Terminal) SetRightClick(action RightClickAction) {
+	t.mu.Lock()
+	t.opts.RightClick = action
+	t.mu.Unlock()
+}
+
 // SetScrollMultiplier changes how far the wheel and the touchpad scroll,
 // as Options.ScrollMultiplier.
 func (t *Terminal) SetScrollMultiplier(m ScrollMultiplier) {
@@ -1240,10 +1368,7 @@ func (t *Terminal) Text() string {
 // shows, as one a server keeps for a session while no window does: a view
 // sets the size of the terminal it shows.
 func (t *Terminal) Resize(cols, rows int) {
-	t.mu.Lock()
-	t.resize(gridSize{max(cols, 1), max(rows, 1), t.size.cellW, t.size.cellH})
-	t.mu.Unlock()
-	t.redraw()
+	t.ResizePixels(cols, rows, 0, 0)
 }
 
 // ResizePixels is Resize with the size of a cell in pixels, for a terminal
@@ -1256,8 +1381,12 @@ func (t *Terminal) ResizePixels(cols, rows, cellWidth, cellHeight int) {
 	if cellWidth <= 0 || cellHeight <= 0 {
 		cellWidth, cellHeight = t.size.cellW, t.size.cellH
 	}
-	t.resize(gridSize{max(cols, 1), max(rows, 1), cellWidth, cellHeight})
+	s := gridSize{max(cols, 1), max(rows, 1), cellWidth, cellHeight}
+	onResize := t.resize(s)
 	t.mu.Unlock()
+	if onResize != nil {
+		onResize(s.cols, s.rows)
+	}
 	t.redraw()
 }
 
@@ -1470,10 +1599,11 @@ func (t *Terminal) tellConn(c any) {
 	}()
 }
 
-// resize sets the size of the screen, from the view; t.mu is held.
-func (t *Terminal) resize(s gridSize) {
+// resize sets the size of the screen with t.mu held and returns the
+// callback to run after unlocking if the columns or rows changed.
+func (t *Terminal) resize(s gridSize) func(int, int) {
 	if t.term == nil {
-		return
+		return nil
 	}
 	if o := t.launch; o != nil {
 		t.launch = nil
@@ -1481,7 +1611,7 @@ func (t *Terminal) resize(s gridSize) {
 		defer func() { go t.start(o) }() // at this size
 	}
 	if s == t.size {
-		return
+		return nil
 	}
 	// zsh redraws its prompt on SIGWINCH. Clear it at the old width first:
 	// reflowing right-prompt padding would otherwise create extra prompt rows
@@ -1495,6 +1625,7 @@ func (t *Terminal) resize(s gridSize) {
 		}
 		t.term.Resize(t.size.cols, rows, s.cellW, s.cellH)
 	}
+	changed := s.cols != t.size.cols || s.rows != t.size.rows
 	t.size = s
 	t.term.Resize(s.cols, s.rows, s.cellW, s.cellH)
 	switch src := t.src.(type) {
@@ -1505,6 +1636,10 @@ func (t *Terminal) resize(s gridSize) {
 			t.resizeConn(src, s)
 		}
 	}
+	if changed && !t.closed {
+		return t.opts.OnResize
+	}
+	return nil
 }
 
 // SetReflowPreview enables or disables render-only arithmetic soft-reflow
@@ -1590,13 +1725,12 @@ func (t *Terminal) flushAltDeferredResize() {
 // viewResize gives the screen the size the view fits, s, or with
 // Options.ResizeByConn asks Conn for it, the screen keeping its size and
 // taking the cells' new metrics only; t.mu is held.
-func (t *Terminal) viewResize(s gridSize) {
+func (t *Terminal) viewResize(s gridSize) func(int, int) {
 	if !t.opts.ResizeByConn || !sizedConn(t.src) {
-		t.resize(s)
-		return
+		return t.resize(s)
 	}
 	if t.term == nil {
-		return
+		return nil
 	}
 	if s.cellW != t.size.cellW || s.cellH != t.size.cellH {
 		t.size.cellW, t.size.cellH = s.cellW, s.cellH
@@ -1608,7 +1742,7 @@ func (t *Terminal) viewResize(s gridSize) {
 				t.deferredSize = s
 				t.hasDeferred = false
 				t.stopAltResizeTimerLocked()
-				return
+				return nil
 			}
 			interval := altResizeThrottle
 			elapsed := time.Since(t.lastConnSend)
@@ -1616,24 +1750,25 @@ func (t *Terminal) viewResize(s gridSize) {
 				t.stopAltResizeTimerLocked()
 				t.hasDeferred = false
 				t.sendConnResizeLocked(s)
-				return
+				return nil
 			}
 			t.deferredSize = s
 			t.hasDeferred = true
 			if t.altResizeTimer == nil {
 				t.altResizeTimer = time.AfterFunc(interval-elapsed, t.flushAltDeferredResize)
 			}
-			return
+			return nil
 		}
 		t.deferredSize = s
 		t.hasDeferred = true
-		return
+		return nil
 	}
 	// New metrics are asked for too: the other end needs the cells' size
 	// in pixels.
 	t.stopAltResizeTimerLocked()
 	t.hasDeferred = false
 	t.sendConnResizeLocked(s)
+	return nil
 }
 
 // renderHold starts or ends a program's synchronized update, during which
