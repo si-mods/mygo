@@ -111,8 +111,15 @@ type node struct {
 	shifted bool
 }
 
-// dirtyKidMany marks a node with more than one child needing layout.
-const dirtyKidMany = ^nodeID(0)
+// What dirtyKid holds in place of a child's id, above every id.
+const (
+	// dirtyKidSome marks a node with several children to lay out, each for
+	// what is in it (mark): nothing says their places changed.
+	dirtyKidSome = ^nodeID(0) - 1
+	// dirtyKidMany marks a node whose children all lay out again, as one's
+	// place among them may have changed (reslot).
+	dirtyKidMany = ^nodeID(0)
+)
 
 // Flags of a node.
 const (
@@ -155,9 +162,11 @@ const (
 // widgets.
 type nodeExt struct {
 	// layers are the layers of the app's style, a node's Style calls,
-	// where it has more than one (appLayers); layersQueued says a binding
+	// where it has more than one (appLayers); appPing holds two hashOwn
+	// slots that mergeLayers ping-pongs between; layersQueued says a binding
 	// set one, which merge as the flush ends (queueLayer).
 	layers       []uint64
+	appPing      [2]uint32
 	layersQueued bool
 
 	// run is what a run of a RichText holds besides its text (kindRun).
@@ -184,6 +193,12 @@ type nodeExt struct {
 	onHover   func(bool)
 	onPointer func(PointerEvent)
 	onPress   func(bool)
+	// fingerPans says onPointer only selects text, as a Selectable text's
+	// or container's does, or opens a menu button's menu as a mouse
+	// presses it: a finger pans over it rather than following it
+	// (touch.go), as before 1.0. Any other handler given it (OnPointer,
+	// Draggable) clears it.
+	fingerPans bool
 	// onMove hears the pointer move over it, not pressed.
 	onMove   func(x, y float32)
 	onFocus  func(bool)
@@ -322,11 +337,12 @@ type nodeExt struct {
 	// hover or press (Painter.Hovered), which then repaint it.
 	material    Material
 	paintStates bool
-	// rove is the group whose members are one stop of Tab, for a member
-	// of it, and stop the member Tab stops at, for the group: Tab passes
-	// the others, which take the focus from a press or the arrows, as
-	// ARIA's roving tab index (skipsTab).
-	rove, stop nodeID
+	// rove marks a group whose members, the elements inside it that take
+	// the focus as they come and go, are one stop of Tab, and stop is the
+	// member Tab stops at: Tab passes the others, which take the focus
+	// from a press or the arrows, as ARIA's roving tab index (skipsTab).
+	rove roveKind
+	stop nodeID
 	// ignore lets the pointer and the keyboard through the node and what
 	// is inside it (IgnoreInput); accessHidden leaves them out of what
 	// assistive technology reads (AccessHidden), accessDisabled tells it
@@ -375,6 +391,10 @@ type nodeExt struct {
 	// baseline says the node's baseline is its parent's, whatever its
 	// parent aligns by: a check box's label, beside its box.
 	baseline bool
+	// setPlaceholder shows a placeholder in a field of MyGo's own whose
+	// element is not the text input itself (Element.Placeholder): a
+	// TokenField, a MultiSelect, a ShortcutRecorder.
+	setPlaceholder func(string)
 }
 
 // propsTeller is what an element tells assistive technology of what the
@@ -632,6 +652,9 @@ func (e *engine) retire(id nodeID) {
 	}
 	n := e.n(id)
 	n.flags |= flagRemoved
+	if len(e.barFlashes) > 0 {
+		e.clearBarFlash(id)
+	}
 	if e.groups != nil {
 		e.groups.retired(e, id)
 	}
@@ -683,10 +706,56 @@ func (e *engine) retire(id nodeID) {
 		e.barDrag = barDrag{}
 	}
 	e.retired = append(e.retired, id)
+	if !e.inFrame && !e.tidyChecked {
+		// The first node retired outside a frame since the last
+		// recycle asks once whether the window shows: none comes to
+		// free it while nothing of the window shows (windowHost.holds).
+		e.tidyChecked = true
+		e.askTidy()
+	}
+}
+
+// tidyHost is a host that has the engine tidy (engine.tidy) soon, on
+// the main thread, outside any frame and handler.
+type tidyHost interface{ tidyLater() }
+
+// askTidy has the host tidy what was retired, if nothing of the window
+// shows: a window that shows frees it at its next frame (recycle).
+func (e *engine) askTidy() {
+	if e.tidyAsked || len(e.retired) == 0 || !e.outOfSight() {
+		return
+	}
+	if t, ok := e.host.(tidyHost); ok {
+		e.tidyAsked = true
+		t.tidyLater()
+	}
+}
+
+// tidy frees what a window out of sight let go of since its last frame,
+// as a frame would: the nodes retired, and the styles that only they held,
+// which restStyles, run next as the window is idle, sweeps at once rather
+// than when due. A window
+// whose content is made anew out of sight, as an app's state changes
+// behind a locked screen, otherwise keeps every element it made until it
+// shows again. While a handler or a Dynamic's remaking runs (a nested run
+// loop: a modal, a menu), it waits for the next idle.
+func (e *engine) tidy() {
+	if !e.tidyAsked || e.closed {
+		return
+	}
+	if e.inFrame || e.handling > 0 || e.replacing != 0 {
+		if t, ok := e.host.(tidyHost); ok {
+			t.tidyLater()
+		}
+		return
+	}
+	e.tidyAsked = false
+	e.recycle()
 }
 
 // recycle frees the nodes retired.
 func (e *engine) recycle() {
+	e.tidyChecked = false
 	if len(e.retired) == 0 {
 		return
 	}
@@ -721,6 +790,9 @@ func (e *engine) recycle() {
 		}
 		if hasKeys {
 			delete(e.keys, id)
+		}
+		if x := e.ext[id]; x != nil {
+			letGoOfLayers(x)
 		}
 		e.ext[id] = nil
 		e.free = append(e.free, id)
@@ -824,8 +896,8 @@ func (e *engine) mark(id nodeID, bits uint32) {
 			if pn.dirty&(dirtyLayout<<16) == 0 {
 				pn.dirtyKid = child
 				e.tightDirty = append(e.tightDirty, p)
-			} else if pn.dirtyKid != child {
-				pn.dirtyKid = dirtyKidMany
+			} else if pn.dirtyKid != child && pn.dirtyKid != dirtyKidMany {
+				pn.dirtyKid = dirtyKidSome
 			}
 			pn.dirty |= up
 			// Clear cached intrinsic/height measurements on this boundary and
@@ -861,14 +933,14 @@ func (e *engine) mark(id nodeID, bits uint32) {
 			}
 			if pn.dirty&(dirtyLayout<<16) == 0 {
 				pn.dirtyKid = child
-			} else if pn.dirtyKid != child {
-				pn.dirtyKid = dirtyKidMany
+			} else if pn.dirtyKid != child && pn.dirtyKid != dirtyKidMany {
+				pn.dirtyKid = dirtyKidSome
 			}
 		}
 		// A group (Show, For, Dynamic), an unlaid node, or a deferred node
 		// still carries its own dirty bits even while its parent is clean,
 		// so its bits tell nothing of what is marked above.
-		if pn.dirty&up == up && (lay == 0 || pn.dirtyKid == child || pn.dirtyKid == dirtyKidMany) && pn.kind != kindGroup && pn.laid && !pn.deferred {
+		if pn.dirty&up == up && (lay == 0 || pn.dirtyKid == child || pn.dirtyKid >= dirtyKidSome) && pn.kind != kindGroup && pn.laid && !pn.deferred {
 			if lay != 0 {
 				for q := pn.parent; q != 0; q = e.nodes[q].parent {
 					qn := &e.nodes[q]
@@ -1108,6 +1180,7 @@ func (e *engine) restyle(id nodeID) {
 		// Own layout-affecting style (including inherited text metrics) changed:
 		// its box in its parent may change.
 		n.tight = false
+		defer e.reslot(id)
 	}
 	if d&(dirtyInherit|dirtyText) != 0 {
 		e.bumpTextStyle()
@@ -1132,6 +1205,17 @@ func (e *engine) restyle(id nodeID) {
 		d = d&^dirtyPaint | dirtyRedraw
 	}
 	e.mark(id, d)
+}
+
+// reslot has the parent of id, whose style changed what places it
+// among its siblings (its margins, its alignment, its offsets), lay out
+// all its children as id is laid out next, not id alone in its place
+// (tryFastArrange): id's own layout bit tells this from a change of
+// what is in it, as a text's words.
+func (e *engine) reslot(id nodeID) {
+	if p := e.n(id).parent; p != 0 && layoutDirty(e.n(p)) {
+		e.n(p).dirtyKid = dirtyKidMany
+	}
 }
 
 // reposes reports whether a change of style from a to b changes the
