@@ -34,7 +34,7 @@ var (
 
 	fnKeyEncoderNew, fnKeyEncoderFree, fnKeyEncoderSet, fnKeyEncoderSetFromTerminal, fnKeyEncoderEncode,
 	fnKeyEventNew, fnKeyEventFree, fnKeyEventSetAction, fnKeyEventSetKey, fnKeyEventSetMods,
-	fnKeyEventSetConsumedMods, fnKeyEventSetComposing, fnKeyEventSetUnshifted uintptr
+	fnKeyEventSetConsumedMods, fnKeyEventSetComposing, fnKeyEventSetUnshifted, fnKeyEventSetWin32 uintptr
 
 	fnMouseEncoderNew, fnMouseEncoderFree, fnMouseEncoderSet, fnMouseEncoderSetFromTerminal,
 	fnMouseEncoderReset, fnMouseEncoderEncode, fnMouseEventNew, fnMouseEventFree, fnMouseEventSetAction,
@@ -112,6 +112,7 @@ var symbols = []struct {
 	{"ghostty_key_event_set_composing", &fnKeyEventSetComposing},
 	{"ghostty_key_event_set_utf8", &fnKeyEventSetUTF8},
 	{"ghostty_key_event_set_unshifted_codepoint", &fnKeyEventSetUnshifted},
+	{"ghostty_key_event_set_win32", &fnKeyEventSetWin32},
 	{"ghostty_mouse_encoder_new", &fnMouseEncoderNew},
 	{"ghostty_mouse_encoder_free", &fnMouseEncoderFree},
 	{"ghostty_mouse_encoder_set", &fnMouseEncoderSet},

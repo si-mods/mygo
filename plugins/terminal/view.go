@@ -1880,24 +1880,20 @@ func (v *view) sendKey(k vt.KeyEvent) bool {
 
 func (v *view) encodeKey(k vt.KeyEvent, press bool) bool {
 	t := v.t
+	conPTY := t.conPTY()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.term == nil {
 		return false
 	}
-	var b []byte
-	if t.input.on {
-		b = encodeWin32Key(k)
-	} else {
-		if v.keys == nil {
-			var err error
-			if v.keys, err = vt.NewKeyEncoder(); err != nil {
-				return false
-			}
+	if v.keys == nil {
+		var err error
+		if v.keys, err = vt.NewKeyEncoder(); err != nil {
+			return false
 		}
-		v.keys.Sync(t.term, t.opts.OptionAsAlt)
-		b = v.keys.Encode(k)
 	}
+	v.keys.Sync(t.term, t.opts.OptionAsAlt, conPTY && t.term.Mode(vt.ModeWin32Input))
+	b := v.keys.Encode(k)
 	if len(b) == 0 {
 		b = controlKey(k)
 	}
@@ -2752,7 +2748,7 @@ func (v *view) scroll(ev ui.ScrollEvent) bool {
 				return false
 			}
 		}
-		v.keys.Sync(t.term, false)
+		v.keys.Sync(t.term, false, false)
 		key := vt.KeyArrowDown
 		if rows < 0 {
 			key = vt.KeyArrowUp

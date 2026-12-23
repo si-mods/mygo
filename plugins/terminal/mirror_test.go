@@ -537,6 +537,8 @@ func TestMirrorPrompts(t *testing.T) {
 	x.feed("it wraps again", strings.Repeat("y", 20))
 	x.feed("it runs", "\r\n"+output+lines(0, 3, "ran ")+"\x1b]133;D;0\a")
 	x.feed("output that wraps", strings.Repeat("o", 25)+"\r\n")
+	x.feed("a wrapped line moved down, its end cut off", "\x1b[H\x1b[J"+strings.Repeat("m", 50)+"\x1b[H\x1b[L\x1b[4H\x1b[M")
+	x.feed("cleared", "\x1b[H\x1b[2J")
 	x.feed("a prompt of two lines", prompt+"~/dev\r\n$ "+input+"ls")
 	x.feed("scrolling off", "\r\n"+output+lines(0, 8, "after "))
 	x.feed("the screen cleared", "\x1b[H\x1b[2J"+prompt+"$ "+input+strings.Repeat("z", 25))

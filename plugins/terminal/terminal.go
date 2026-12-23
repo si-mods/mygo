@@ -170,6 +170,15 @@ type Options struct {
 	// keybind = clear. OnKey sees keys first; see View.
 	Keybinds          []Keybind
 	NoDefaultKeybinds bool
+	// ConPTY reports whether the program runs in a Windows console, whose
+	// ConPTY asks for win32-input-mode (mode 9001): keys then go as the
+	// console's input records, which keep what escape sequences lose, such
+	// as Shift on Enter. Elsewhere the mode is left alone, so that a program
+	// printing it cannot switch the encoding. When nil it is whether the app
+	// runs on Windows; an app whose Conn reaches another machine tells what
+	// that one runs. It is called for each key, from the goroutine that
+	// encodes it.
+	ConPTY func() bool
 	// RightClick is what a secondary click does, as Ghostty's
 	// right-click-action: show the context menu when zero. A program that
 	// takes the mouse gets the click instead, unless Shift is held.
@@ -629,9 +638,6 @@ type Terminal struct {
 	clipOut        []string // what programs copied, for the view to write
 	lastDir        string   // the directory OnDirChange last reported
 
-	// input follows ConPTY's win32-input-mode (DEC private mode 9001),
-	// which keys are sent in while it is on (encodeWin32Key).
-	input win32InputMode
 	// prompt is guarded by mu too; shellDir is immutable after New and removed
 	// once the program exits, including a terminal closed before it starts.
 	prompt   promptTracker
@@ -996,9 +1002,6 @@ func (t *Terminal) write(p []byte) {
 	onShellStatus := t.opts.OnShellStatus
 	if t.term != nil {
 		t.resetLeftModes()
-		if runtime.GOOS == "windows" {
-			t.input.track(p)
-		}
 		if t.opts.ShellIntegration || onShellStatus != nil || t.prompt.programs != nil {
 			oldShell = t.prompt.status
 			var resume func(int) bool

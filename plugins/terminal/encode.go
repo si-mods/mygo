@@ -77,8 +77,10 @@ func (e KeyEvent) vtKeyEvent() vt.KeyEvent {
 // EncodeKey returns the bytes the program reads for ev, encoded as the
 // terminal's modes ask: legacy sequences, xterm's modifyOtherKeys, or the
 // Kitty keyboard protocol, with cursor key application and Option as Alt
-// (Options.OptionAsAlt). It is nil for a key that sends nothing.
+// (Options.OptionAsAlt), or the console's input records for a ConPTY
+// (Options.ConPTY). It is nil for a key that sends nothing.
 func (t *Terminal) EncodeKey(ev KeyEvent) []byte {
+	conPTY := t.conPTY()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.term == nil {
@@ -91,8 +93,27 @@ func (t *Terminal) EncodeKey(ev KeyEvent) []byte {
 		}
 		t.keys = e
 	}
-	t.keys.Sync(t.term, t.opts.OptionAsAlt)
+	t.keys.Sync(t.term, t.opts.OptionAsAlt, conPTY && t.term.Mode(vt.ModeWin32Input))
 	return slices.Clone(t.keys.Encode(ev.vtKeyEvent()))
+}
+
+// conPTY is Options.ConPTY, or its default. t.mu is not held: the app's
+// function may take its own locks.
+func (t *Terminal) conPTY() bool {
+	if f := t.opts.ConPTY; f != nil {
+		return f()
+	}
+	return goos == "windows"
+}
+
+// Win32Input reports whether the program asked for keys as the Windows
+// console's input records (mode 9001), as a ConPTY does when it starts. A
+// server that resets the terminal itself, which the ConPTY does not know
+// of, sets the mode again.
+func (t *Terminal) Win32Input() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.term != nil && t.term.Mode(vt.ModeWin32Input)
 }
 
 // MouseAction is what the pointer did.
