@@ -424,10 +424,15 @@ const (
 	smCxPaddedBorder = 92
 
 	vkShift   = 0x10
-	vkControl = 0x11
-	vkMenu    = 0x12
-	vkLWin    = 0x5B
-	vkRWin    = 0x5C
+	vkCapital = 0x14
+	vkNumLock = 0x90
+	// The sides of Ctrl and Alt, which GetKeyState tells apart.
+	vkLControl, vkRControl = 0xA2, 0xA3
+	vkLMenu, vkRMenu       = 0xA4, 0xA5
+	vkControl              = 0x11
+	vkMenu                 = 0x12
+	vkLWin                 = 0x5B
+	vkRWin                 = 0x5C
 
 	vkProcessKey = 0xE5
 	vkPacket     = 0xE7
@@ -475,6 +480,7 @@ const (
 	pmRemove           = 0x0001
 	qsSendMessage      = 0x0040
 	pmNoRemove         = 0x0000
+	pmQSPostMessage    = 0x0098 << 16
 	pmQSSendMessage    = qsSendMessage << 16
 
 	clipbrdECantOpen = 0x800401D0

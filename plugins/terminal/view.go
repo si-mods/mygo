@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/internal/l10n"
@@ -1599,7 +1600,12 @@ var goos = runtime.GOOS
 func (v *view) keyDown(ev ui.KeyEvent) bool {
 	defer v.invalidate()
 	if ev.Key == ui.KeyUnknown {
-		return false // a modifier on its own, or a key of no name
+		// A modifier on its own, or a key of no name, which a console
+		// program hears of. The system keeps it, as Alt for the menu.
+		if v.sendWin32(ev, vt.KeyPress) && typesChar(ev.Win32) {
+			v.pending = &pendingKey{sent: true} // the text still comes
+		}
+		return false
 	}
 	t := v.t
 	if on := t.opts.OnKey; on != nil && on(ev.Mods, ev.Key) {
@@ -1642,6 +1648,14 @@ func (v *view) sendPressed(ev ui.KeyEvent) bool {
 	k, unshifted := vtKey(key)
 	if k == vt.KeyUnidentified {
 		return false
+	}
+	if v.sendWin32(ev, vt.KeyPress) {
+		v.pending = nil
+		if typesChar(ev.Win32) {
+			// The record has the character, whose text still comes.
+			v.pending = &pendingKey{key: k, sent: true}
+		}
+		return true
 	}
 	// Command's keys type nothing, Option among them.
 	altMeta := mods&ui.Alt != 0 && mods&ui.Super == 0 && (!mac || t.opts.OptionAsAlt)
@@ -1782,6 +1796,7 @@ func (v *view) clearScreen() bool {
 // that typed no text (ui.TextClient).
 func (v *view) KeyReleased(ev ui.KeyEvent) bool {
 	if ev.Key == ui.KeyUnknown {
+		v.sendWin32(ev, vt.KeyRelease)
 		return false
 	}
 	k, unshifted := vtKey(ev.Key)
@@ -1801,6 +1816,9 @@ func (v *view) KeyReleased(ev ui.KeyEvent) bool {
 	}
 	if k == vt.KeyUnidentified || ev.Mods&ui.Super != 0 {
 		return false
+	}
+	if p := v.pending; (p == nil || p.key != k) && v.sendWin32(ev, vt.KeyRelease) {
+		return true
 	}
 	if p := v.pending; p != nil && p.key == k {
 		v.pending = nil
@@ -1866,6 +1884,60 @@ func (v *view) typed(text string) {
 		action = vt.KeyRepeat
 	}
 	v.sendKey(vt.KeyEvent{Action: action, Key: p.key, Mods: vtMods(mods), Consumed: consumed, Text: text, Unshifted: p.unshifted})
+}
+
+// sendWin32 sends a key as the console's input record of the Windows message
+// it came from, whole: the layout's virtual key, the keypad's, the sides of
+// Ctrl and Alt and the locks, which a key's name loses. It reports false,
+// having sent nothing, for a key that did not come from a message, a program
+// that did not ask for records, and a character of two UTF-16 units, whose
+// text tells it.
+func (v *view) sendWin32(ev ui.KeyEvent, action vt.KeyAction) bool {
+	w := ev.Win32
+	if w.VirtualKey == 0 || utf16.IsSurrogate(rune(w.Char)) {
+		return false
+	}
+	t := v.t
+	conPTY := t.conPTY()
+	t.mu.Lock()
+	record := t.term != nil && conPTY && t.win32Record(vtMods(ev.Mods)) && t.term.KittyKeyboardFlags() == 0
+	t.mu.Unlock()
+	if !record {
+		return false
+	}
+	if action == vt.KeyPress && ev.Repeat {
+		action = vt.KeyRepeat
+	}
+	k := vt.KeyEvent{Action: action, Mods: win32Mods(ev.Mods, w), Win32: vt.Win32Key{
+		VirtualKey: w.VirtualKey, ScanCode: w.ScanCode, Extended: w.Extended, HasChar: true, Char: w.Char,
+	}}
+	if action == vt.KeyRelease || ev.Key == ui.KeyUnknown && w.Char == 0 {
+		// Shift or Ctrl held for the pointer or a shortcut keeps the
+		// selection, and where the screen is scrolled.
+		return v.encodeKey(k, false)
+	}
+	return v.sendKey(k)
+}
+
+// typesChar reports whether the system types the character of a key message
+// as text too, as it does not a control character.
+func typesChar(w ui.Win32Key) bool { return w.Char >= ' ' && w.Char != 0x7F }
+
+// win32Mods are the modifiers of a key message, with the sides and locks.
+func win32Mods(m ui.Modifiers, w ui.Win32Key) vt.Mods {
+	mods := vtMods(m)
+	for _, b := range []struct {
+		on  bool
+		mod vt.Mods
+	}{
+		{w.CapsLock, vt.ModCapsLock}, {w.NumLock, vt.ModNumLock},
+		{w.CtrlRight && m&ui.Ctrl != 0, vt.ModCtrlRight}, {w.AltRight && m&ui.Alt != 0, vt.ModAltRight},
+	} {
+		if b.on {
+			mods |= b.mod
+		}
+	}
+	return mods
 }
 
 // sendKey sends a key, scrolling to the bottom and clearing the selection

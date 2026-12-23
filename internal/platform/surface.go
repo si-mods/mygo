@@ -812,6 +812,10 @@ type SurfaceEvent struct {
 	Code   KeyCode
 	Mods   Modifiers
 	Repeat bool
+	// Win32 is the key message KeyPressed, KeyReleased or a raw key came
+	// from on Windows; zero elsewhere, and for a release the system did not
+	// send (HeldKeys).
+	Win32 Win32Key
 	// Handled, where a backend sets it on KeyPressed, is set to whether
 	// a handler of the content acted on the key (ui's OnKey), rather than
 	// a text input keeping it to type, whose text the input method brings

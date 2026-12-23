@@ -151,3 +151,121 @@ func TestMirrorKeepsWin32Input(t *testing.T) {
 		t.Error("the mirror kept the mode")
 	}
 }
+
+// TestWindowsKeysToAConPTY: keys that come from Windows messages reach the
+// console program as the messages told them, once each, with their releases.
+func TestWindowsKeysToAConPTY(t *testing.T) {
+	loadLib(t)
+	defer func(was string) { goos = was }(goos)
+	goos = "windows"
+	for _, c := range []struct {
+		name string
+		ev   ui.KeyEvent
+		text string // what the system types after the key
+		want string
+	}{
+		{"a letter", ui.KeyEvent{Key: ui.KeyA, Win32: ui.Win32Key{VirtualKey: 'A', ScanCode: 30, Char: 'a'}}, "a",
+			"\x1b[65;30;97;1;0;1_\x1b[65;30;97;0;0;1_"},
+		{"Caps Lock on", ui.KeyEvent{Key: ui.KeyA, Win32: ui.Win32Key{VirtualKey: 'A', ScanCode: 30, Char: 'A', CapsLock: true}}, "A",
+			"\x1b[65;30;65;1;128;1_\x1b[65;30;65;0;128;1_"},
+		{"the keypad's 7", ui.KeyEvent{Key: ui.Key7, Win32: ui.Win32Key{VirtualKey: 0x67, ScanCode: 71, Char: '7', NumLock: true}}, "7",
+			"\x1b[103;71;55;1;32;1_\x1b[103;71;55;0;32;1_"},
+		{"the keypad's Enter", ui.KeyEvent{Key: ui.KeyEnter, Win32: ui.Win32Key{VirtualKey: 13, ScanCode: 28, Extended: true, Char: '\r'}}, "",
+			"\x1b[13;28;13;1;256;1_\x1b[13;28;13;0;256;1_"},
+		{"the right Ctrl", ui.KeyEvent{Key: ui.KeyA, Mods: ui.Ctrl, Win32: ui.Win32Key{VirtualKey: 'A', ScanCode: 30, Char: 1, CtrlRight: true}}, "",
+			"\x1b[65;30;1;1;4;1_\x1b[65;30;1;0;4;1_"},
+		{"AltGr on a German keyboard", ui.KeyEvent{Key: ui.KeyQ, Mods: ui.Ctrl | ui.Alt, Win32: ui.Win32Key{VirtualKey: 'Q', ScanCode: 16, Char: '@', AltRight: true}}, "@",
+			"\x1b[81;16;64;1;9;1_\x1b[81;16;64;0;9;1_"},
+		{"a German key with no name", ui.KeyEvent{Win32: ui.Win32Key{VirtualKey: 0xE2, ScanCode: 86, Char: '<'}}, "<",
+			"\x1b[226;86;60;1;0;1_\x1b[226;86;60;0;0;1_"},
+		{"Ctrl+Break", ui.KeyEvent{Mods: ui.Ctrl, Win32: ui.Win32Key{VirtualKey: 3, ScanCode: 70, Extended: true, Char: 3}}, "",
+			"\x1b[3;70;3;1;264;1_\x1b[3;70;3;0;264;1_"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			conn := newPipe()
+			term, err := New(Options{Conn: conn, NoDefaultKeybinds: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer term.Close()
+			term.Feed([]byte(win32On))
+			tt := newTester(func() { show(term) }, 400, 200)
+			tt.Frame()
+			v := term.v
+			v.keyDown(c.ev)
+			if c.text != "" {
+				v.typed(c.text)
+			}
+			v.KeyReleased(c.ev)
+			if got := conn.take(term); got != c.want {
+				t.Errorf("sent %q, want %q", got, c.want)
+			}
+			// A program that did not ask for records reads the text alone.
+			if c.text != "" {
+				term.Feed([]byte("\x1b[?9001l"))
+				v.keyDown(c.ev)
+				v.typed(c.text)
+				v.KeyReleased(c.ev)
+				if got := conn.take(term); got != c.text {
+					t.Errorf("without the mode sent %q, want %q", got, c.text)
+				}
+			}
+		})
+	}
+}
+
+// TestWindowsModifiersToAConPTY: Ctrl on its own reaches the program, and the
+// selection it is held to copy stays.
+func TestWindowsModifiersToAConPTY(t *testing.T) {
+	loadLib(t)
+	conn := newPipe()
+	term, err := New(Options{Conn: conn, ConPTY: func() bool { return true }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	term.Feed([]byte(win32On + "hello"))
+	tt := newTester(func() { show(term) }, 400, 200)
+	tt.Frame()
+	v := term.v
+	v.selectAll()
+	ctrl := ui.Win32Key{VirtualKey: 17, ScanCode: 29}
+	if v.keyDown(ui.KeyEvent{Mods: ui.Ctrl, Win32: ctrl}) {
+		t.Error("the view kept Ctrl from the system")
+	}
+	if !v.selected() {
+		t.Error("Ctrl let go of the selection")
+	}
+	v.KeyReleased(ui.KeyEvent{Win32: ctrl})
+	if got, want := conn.take(term), "\x1b[17;29;0;1;8;1_\x1b[17;29;0;0;0;1_"; got != want {
+		t.Errorf("Ctrl sent %q, want %q", got, want)
+	}
+}
+
+// TestWindowsKeysRolledOver: a key let go of after the next is down keeps its
+// own record.
+func TestWindowsKeysRolledOver(t *testing.T) {
+	loadLib(t)
+	conn := newPipe()
+	term, err := New(Options{Conn: conn, ConPTY: func() bool { return true }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	term.Feed([]byte(win32On))
+	tt := newTester(func() { show(term) }, 400, 200)
+	tt.Frame()
+	v := term.v
+	one := ui.KeyEvent{Key: ui.Key1, Win32: ui.Win32Key{VirtualKey: 0x61, ScanCode: 79, Char: '1', NumLock: true}}
+	b := ui.KeyEvent{Key: ui.KeyB, Win32: ui.Win32Key{VirtualKey: 'B', ScanCode: 48, Char: 'b', NumLock: true}}
+	v.keyDown(one)
+	v.typed("1")
+	v.keyDown(b)
+	v.KeyReleased(one)
+	v.typed("b")
+	v.KeyReleased(b)
+	want := "\x1b[97;79;49;1;32;1_\x1b[66;48;98;1;32;1_\x1b[97;79;49;0;32;1_\x1b[66;48;98;0;32;1_"
+	if got := conn.take(term); got != want {
+		t.Errorf("sent %q, want %q", got, want)
+	}
+}

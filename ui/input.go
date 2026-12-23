@@ -62,7 +62,14 @@ type KeyEvent struct {
 	Physical Key
 	Mods     Modifiers
 	Repeat   bool
+	// Win32 is the Windows key message the key came from, for a terminal to
+	// pass on to a console program whole; zero on other systems.
+	Win32 Win32Key
 }
+
+// Win32Key is what a Windows key message tells of a key: its virtual-key and
+// scan codes, the character it typed, the locks and the sides of Ctrl and Alt.
+type Win32Key = platform.Win32Key
 
 // PointerEvent is the pointer pressing, moving or releasing on an element.
 type PointerEvent struct {
@@ -540,7 +547,7 @@ func (e *engine) event(ev platform.SurfaceEvent) bool {
 		}
 		return took
 	case platform.KeyPressed:
-		took := e.key(KeyEvent{Key: Key(ev.Key), Code: KeyCode(ev.Code), Physical: Key(ev.PhysicalKey), Mods: Modifiers(ev.Mods), Repeat: ev.Repeat})
+		took := e.key(KeyEvent{Key: Key(ev.Key), Code: KeyCode(ev.Code), Physical: Key(ev.PhysicalKey), Mods: Modifiers(ev.Mods), Repeat: ev.Repeat, Win32: ev.Win32})
 		if ev.Handled != nil {
 			// A key that types, taken by an element taking text itself,
 			// still goes to the input method (keyTypes).
@@ -562,7 +569,7 @@ func (e *engine) event(ev platform.SurfaceEvent) bool {
 		}
 		return took
 	case platform.RawKeyPressed:
-		return e.rawKey(KeyEvent{Code: KeyCode(ev.Code), Physical: Key(ev.PhysicalKey), Mods: Modifiers(ev.Mods), Repeat: ev.Repeat})
+		return e.rawKey(KeyEvent{Code: KeyCode(ev.Code), Physical: Key(ev.PhysicalKey), Mods: Modifiers(ev.Mods), Repeat: ev.Repeat, Win32: ev.Win32})
 	case platform.ModifiersChanged:
 		e.setMods(Modifiers(ev.Mods))
 		// What the pointer is over hears of them, as a link shown while
