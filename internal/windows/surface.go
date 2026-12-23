@@ -187,6 +187,10 @@ type surface struct {
 	// interpretKeyEvents: and a browser drops the keypress of a keydown
 	// whose default was prevented.
 	acted bool
+	// typed are the characters of the keys held, by scan code and, from 256,
+	// with the extended prefix: a console's record of a release has the
+	// character of the press, which WM_KEYUP does not tell.
+	typed [512]uint16
 	// held are the keys the content got pressed and not yet released,
 	// whose releases a menu's loop or an input method may take (liftKeys).
 	held platform.HeldKeys
@@ -990,6 +994,62 @@ func modifierKey(vk uintptr) bool {
 	return false
 }
 
+// win32Key returns what a WM_KEYDOWN or WM_KEYUP, and the keyboard as of it,
+// tell of a key.
+func (s *surface) win32Key(vk, lp uintptr, release bool) platform.Win32Key {
+	state := func(vk uintptr) uintptr {
+		r, _, _ := procGetKeyState.Call(vk)
+		return r
+	}
+	k := platform.Win32Key{
+		VirtualKey: uint8(vk), ScanCode: uint8(lp >> 16), Extended: lp&(1<<24) != 0,
+		CapsLock: state(vkCapital)&1 != 0, NumLock: state(vkNumLock)&1 != 0,
+		// The left one of both held: AltGr is the left Ctrl and the right Alt.
+		CtrlRight: state(vkRControl)&0x8000 != 0 && state(vkLControl)&0x8000 == 0,
+		AltRight:  state(vkRMenu)&0x8000 != 0 && state(vkLMenu)&0x8000 == 0,
+	}
+	at := int(k.ScanCode)
+	if k.Extended {
+		at += 256
+	}
+	if !release {
+		s.typed[at] = keyChar(vk, s.typedChar())
+	}
+	k.Char = s.typed[at]
+	if release {
+		s.typed[at] = 0
+	}
+	return k
+}
+
+// keyChar returns the character of the record of a key, whose first WM_CHAR is
+// c. A dead key before one of the control keys, which it does not combine
+// with, comes first: the accent is not the character of Enter, by which cmd
+// runs a line.
+func keyChar(vk uintptr, c uint16) uint16 {
+	switch vk {
+	case 0x08, 0x09, 0x0D, 0x1B: // Backspace, Tab, Enter and Esc
+		if c >= ' ' && c != 0x7F {
+			return uint16(vk)
+		}
+	}
+	return c
+}
+
+// typedChar returns the character of the key whose WM_KEYDOWN is handled,
+// which TranslateMessage posted before the message was dispatched, and 0 for a
+// key that types none, a dead key among them. The message stays, to type.
+func (s *surface) typedChar() uint16 {
+	var m msg
+	if r, _, _ := procPeekMessageW.Call(uintptr(unsafe.Pointer(&m)), s.hwnd, wmChar, wmSysChar, pmNoRemove|pmQSPostMessage); r == 0 {
+		return 0
+	}
+	if m.Message != wmChar && m.Message != wmSysChar {
+		return 0
+	}
+	return uint16(m.WParam)
+}
+
 func mods() platform.Modifiers {
 	var m platform.Modifiers
 	down := func(vk uintptr) bool {
@@ -1350,11 +1410,12 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 			return 0, true
 		}
 		rawTaken := false
+		native := s.win32Key(wp, lp, false)
 		k, physical, ok := keyAndPosition(wp, lp, false, modifiers)
 		if ok {
-			s.keyTaken = s.send(platform.SurfaceEvent{Kind: platform.KeyPressed, Key: k, PhysicalKey: physical, Code: keyCode(wp, lp), Mods: modifiers, Repeat: lp&(1<<30) != 0, Handled: &s.acted})
+			s.keyTaken = s.send(platform.SurfaceEvent{Kind: platform.KeyPressed, Key: k, PhysicalKey: physical, Code: keyCode(wp, lp), Mods: modifiers, Repeat: lp&(1<<30) != 0, Win32: native, Handled: &s.acted})
 		} else {
-			rawTaken = s.rawKey(platform.RawKeyPressed, wp, lp, physical, modifiers)
+			rawTaken = s.rawKey(platform.RawKeyPressed, wp, lp, physical, modifiers, native)
 			s.keyTaken = rawTaken
 		}
 		if !s.keyTaken && !s.capture && s.menuShortcut(wp, true) {
@@ -1369,16 +1430,17 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 			s.send(platform.SurfaceEvent{Kind: platform.ModifiersChanged, Mods: modifiers})
 		}
 		rawTaken := false
+		native := s.win32Key(wp, lp, true)
 		k, physical, ok := keyAndPosition(wp, lp, true, modifiers)
 		if ok {
-			s.send(platform.SurfaceEvent{Kind: platform.KeyReleased, Key: k, PhysicalKey: physical, Code: keyCode(wp, lp), Mods: modifiers})
+			s.send(platform.SurfaceEvent{Kind: platform.KeyReleased, Key: k, PhysicalKey: physical, Code: keyCode(wp, lp), Mods: modifiers, Win32: native})
 		} else if wp == vkProcessKey && lp&(1<<24) == 0 {
 			// The input method took the release of a key the content got
 			// pressed, as it began composing while the key was held: the
 			// key goes up all the same, by its position.
 			s.held.Lift(platform.KeyUnknown, platform.KeyForScancode(uint16(lp>>16&0xFF)), modifiers, s.send)
 		} else {
-			rawTaken = s.rawKey(platform.RawKeyReleased, wp, lp, physical, modifiers)
+			rawTaken = s.rawKey(platform.RawKeyReleased, wp, lp, physical, modifiers, native)
 		}
 		// Alt let go of alone opens the menu bar, unless the content
 		// records the keys.
@@ -1533,12 +1595,12 @@ func keyCode(vk, lp uintptr) platform.KeyCode {
 // rawKey sends a key shortcuts have no name for, which keyAndPosition leaves
 // out, by its position, and reports whether the content took it. kind is
 // RawKeyPressed or RawKeyReleased.
-func (s *surface) rawKey(kind platform.SurfaceEventKind, wp, lp uintptr, physical platform.Key, modifiers platform.Modifiers) bool {
+func (s *surface) rawKey(kind platform.SurfaceEventKind, wp, lp uintptr, physical platform.Key, modifiers platform.Modifiers, native platform.Win32Key) bool {
 	code := keyCode(wp, lp)
 	if code == platform.CodeUnknown {
 		return false
 	}
-	return s.send(platform.SurfaceEvent{Kind: kind, PhysicalKey: physical, Code: code, Mods: modifiers, Repeat: kind == platform.RawKeyPressed && lp&(1<<30) != 0})
+	return s.send(platform.SurfaceEvent{Kind: kind, PhysicalKey: physical, Code: code, Mods: modifiers, Repeat: kind == platform.RawKeyPressed && lp&(1<<30) != 0, Win32: native})
 }
 
 // keyAndPosition returns the key of a WM_KEYDOWN or WM_KEYUP by virtual

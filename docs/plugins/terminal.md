@@ -70,7 +70,9 @@ The terminal does what terminal apps do:
   (mode 9001), keys go as the console's input records, as Windows
   Terminal sends them, so that Shift+Enter keeps its Shift; an app whose
   `Conn` reaches another machine tells with `Options.ConPTY` whether that
-  one runs a ConPTY;
+  one runs a ConPTY. In a window on Windows the records are those of the
+  system's own key messages: the layout's keys, the keypad's, the sides of
+  Ctrl and Alt, the locks, Ctrl+Break, and modifiers on their own;
 - mouse reports, focus reports, bracketed paste, synchronized output,
   hyperlinks (OSC 8), the title (OSC 0 and 2), the working directory
   (OSC 7), copying to and reading the clipboard (OSC 52, OSC 5522) as the
