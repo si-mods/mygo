@@ -649,6 +649,7 @@ var mirroredModes = []vt.Mode{
 	vt.ModeFocusEvent, vt.ModeAltScroll, vt.ModeBracketedPaste, vt.ModeGraphemes,
 	9, 1000, 1002, 1003, 1005, 1006, 1015, 1016, // the mouse's
 	5, // DECSCNM, the screen in reverse video
+	vt.ModeWin32Input,
 }
 
 // mouseEvents and mouseFormats are the mouse's modes of each of its two

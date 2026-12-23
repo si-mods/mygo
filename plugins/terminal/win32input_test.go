@@ -106,3 +106,48 @@ func TestViewSendsWin32Input(t *testing.T) {
 		t.Errorf("Shift+Enter: %q, want %q", got, want)
 	}
 }
+
+// TestCommandKeysToAConPTY: a console's input record has no bit for Command,
+// so on a Mac Command+C without a selection must not type a c into a program
+// on Windows, and Command+Home goes as it does elsewhere.
+func TestCommandKeysToAConPTY(t *testing.T) {
+	loadLib(t)
+	defer func(was string) { goos = was }(goos)
+	goos = "darwin"
+	press := func(output string, k ui.Key) (sent string, took bool) {
+		conn := newPipe()
+		term, err := New(Options{Conn: conn, ConPTY: func() bool { return true }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer term.Close()
+		term.Feed([]byte(output))
+		tt := newTester(func() { show(term) }, 400, 200)
+		tt.Frame()
+		took = term.v.keyDown(ui.KeyEvent{Mods: ui.Super, Key: k})
+		term.v.KeyReleased(ui.KeyEvent{Mods: ui.Super, Key: k})
+		return conn.take(term), took
+	}
+	if sent, took := press(win32On, ui.KeyC); sent != "" || took {
+		t.Errorf("Command+C sent %q, taken %v", sent, took)
+	}
+	want, _ := press("", ui.KeyHome)
+	if sent, _ := press(win32On, ui.KeyHome); sent != want {
+		t.Errorf("Command+Home sent %q, want %q as without the mode", sent, want)
+	}
+}
+
+// TestMirrorKeepsWin32Input: the other terminal's keys go to the same
+// program, so it takes the mode too.
+func TestMirrorKeepsWin32Input(t *testing.T) {
+	loadLib(t)
+	x := newMirrored(t, 20, 4, Options{})
+	x.feed("on", win32On)
+	if !x.dst.Win32Input() {
+		t.Error("the mirror lost the mode")
+	}
+	x.feed("off", "\x1b[?9001l")
+	if x.dst.Win32Input() {
+		t.Error("the mirror kept the mode")
+	}
+}

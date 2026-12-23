@@ -93,8 +93,9 @@ func (t *Terminal) EncodeKey(ev KeyEvent) []byte {
 		}
 		t.keys = e
 	}
-	t.keys.Sync(t.term, t.opts.OptionAsAlt, conPTY && t.term.Mode(vt.ModeWin32Input))
-	return slices.Clone(t.keys.Encode(ev.vtKeyEvent()))
+	k := ev.vtKeyEvent()
+	t.keys.Sync(t.term, t.opts.OptionAsAlt, conPTY && t.win32Record(k.Mods))
+	return slices.Clone(t.keys.Encode(k))
 }
 
 // conPTY is Options.ConPTY, or its default. t.mu is not held: the app's
@@ -104,6 +105,13 @@ func (t *Terminal) conPTY() bool {
 		return f()
 	}
 	return goos == "windows"
+}
+
+// win32Record reports whether a key held with mods goes to a ConPTY as the
+// console's input record. One with Command or the Windows key does not: a
+// record has no bit for it, so Command+C would type a c. t.mu is held.
+func (t *Terminal) win32Record(mods vt.Mods) bool {
+	return t.term.Mode(vt.ModeWin32Input) && mods&vt.ModSuper == 0
 }
 
 // Win32Input reports whether the program asked for keys as the Windows

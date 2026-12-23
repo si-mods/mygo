@@ -1892,7 +1892,7 @@ func (v *view) encodeKey(k vt.KeyEvent, press bool) bool {
 			return false
 		}
 	}
-	v.keys.Sync(t.term, t.opts.OptionAsAlt, conPTY && t.term.Mode(vt.ModeWin32Input))
+	v.keys.Sync(t.term, t.opts.OptionAsAlt, conPTY && t.win32Record(k.Mods))
 	b := v.keys.Encode(k)
 	if len(b) == 0 {
 		b = controlKey(k)
