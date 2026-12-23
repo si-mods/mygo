@@ -636,7 +636,7 @@ func (t *Terminal) SelectionText() (string, bool) {
 	if !ok {
 		return "", false
 	}
-	return dedentSelection(string(b), t.selectionStartCol(&s)), true
+	return dedentSelection(StripPlaceholders(string(b)), t.selectionStartCol(&s)), true
 }
 
 func (t *Terminal) selectionStartCol(s *Selection) int {
@@ -689,13 +689,14 @@ func dedentSelection(text string, startCol int) string {
 }
 
 // Text returns the text of the screen and its scrollback, with
-// soft-wrapped lines joined and trailing spaces trimmed.
+// soft-wrapped lines joined, Kitty image placeholders stripped, and trailing
+// spaces trimmed.
 func (t *Terminal) Text() string {
 	b, _ := t.format(func(f uintptr) bool {
 		unwrap := true
 		return formatterSet(f, formatterOptUnwrap, unsafe.Pointer(&unwrap))
 	})
-	return string(b)
+	return StripPlaceholders(string(b))
 }
 
 // Formatter options and values (GhosttyFormatterOption,
