@@ -34,9 +34,9 @@ import (
 	"strings"
 )
 
-// commit is the commit of Ghostty this package binds: the tag vt-1.0.1,
-// libghostty-vt 1.0.1.
-const commit = "108cacb17ed8990840cd14abfce43d8ed8503ca1"
+// commit is the commit of Ghostty this package binds: the tag vt-1.1.0,
+// libghostty-vt 1.1.0.
+const commit = "58deb5fb92503433c9da25047f9e7932b0ef1a2c"
 
 var targets = []struct {
 	goos, goarch, zig string

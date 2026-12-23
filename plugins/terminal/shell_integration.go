@@ -150,7 +150,7 @@ type promptTracker struct {
 func (p *promptTracker) feed(data []byte, resume func(int) bool, query func(int)) {
 	for i := 0; i < len(data); i++ {
 		if p.state == 0 {
-			// Skip ordinary text up to the next escape, as win32InputMode does.
+			// Skip ordinary text up to the next escape, which most output is.
 			n := bytes.IndexByte(data[i:], 0x1b)
 			if n < 0 {
 				return

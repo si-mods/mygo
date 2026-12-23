@@ -64,6 +64,9 @@ type Mirror struct {
 	// clipOut is what programs copied since the last frame, which each
 	// Mirror passes on.
 	clipOut []string
+	// above is how many rows of the scrollback are over the other screen's
+	// first row as the frame draws it (see joins).
+	above int
 }
 
 // NewMirror returns a Mirror of the terminal, whose first frame starts the
@@ -178,20 +181,29 @@ func (m *Mirror) frame(out *bytes.Buffer) {
 			if scrollback < m.scrollback && scrollback <= scrolled {
 				out.WriteString("\x1b[3J")
 			}
+			m.above = top - scrolled
 			m.write(out, append(m.lines(top-scrolled, top), screen...))
 		default:
 			if scrollback < m.scrollback {
 				out.WriteString("\x1b[3J") // the scrollback was cleared
 			}
+			m.above = top
 			m.redraw(out, screen)
 		}
 	}
-	m.started, m.cols, m.rows, m.alt, m.ids = true, cols, rows, alt, ids
+	m.started, m.cols, m.rows, m.alt, m.ids, m.above = true, cols, rows, alt, ids, 0
 	if !alt {
 		m.scrollback = scrollback
 	}
 	m.images(out, term, alt, top, rows)
 	m.state(out, rs.Cursor())
+}
+
+// joins reports whether a row of the scrollback soft-wraps into l, which the
+// frame draws on the other screen's first row, for the mark of a shell's
+// prompt l has to keep the wrap (see mark).
+func (m *Mirror) joins(l line) bool {
+	return l.prompt != vt.NoPrompt && m.above > 0 && m.lines(m.above-1, m.above)[0].wrap
 }
 
 // scrolled returns how many rows scrolled off the screen since the last
@@ -349,7 +361,7 @@ func (m *Mirror) write(out *bytes.Buffer, lines []line) {
 	}
 	for i := 1; i < min(rows, len(lines)); i++ {
 		if lines[i-1].wrap {
-			premark(out, i, lines[i], was(i))
+			ready(out, i, lines[i], m.sent[i])
 		}
 	}
 	out.WriteString("\x1b[H")
@@ -359,7 +371,7 @@ func (m *Mirror) write(out *bytes.Buffer, lines []line) {
 		if !last {
 			next = &lines[i+1]
 		}
-		k := m.row(out, l, next, i > 0 && lines[i-1].wrap, was(i))
+		k := m.row(out, l, next, i > 0 && lines[i-1].wrap, i == 0 && m.joins(l), was(i))
 		if i >= screen {
 			m.sent[i-screen] = k
 		}
@@ -386,7 +398,7 @@ func (m *Mirror) redraw(out *bytes.Buffer, screen []line) {
 			s--
 		}
 		for r := s + 1; r < rows && screen[r-1].wrap; r++ {
-			premark(out, r, screen[r], keyPrompt(m.sent[r]))
+			ready(out, r, screen[r], m.sent[r])
 		}
 		fmt.Fprintf(out, "\x1b[%dH", s+1)
 		for first := s; s < rows; s++ {
@@ -394,7 +406,7 @@ func (m *Mirror) redraw(out *bytes.Buffer, screen []line) {
 			if s+1 < rows && screen[s].wrap {
 				next = &screen[s+1]
 			}
-			m.sent[s] = m.row(out, screen[s], next, s > first, keyPrompt(m.sent[s]))
+			m.sent[s] = m.row(out, screen[s], next, s > first, s == 0 && m.joins(screen[s]), keyPrompt(m.sent[s]))
 			if next == nil {
 				break
 			}
@@ -409,10 +421,11 @@ func (m *Mirror) redraw(out *bytes.Buffer, screen []line) {
 // for one a soft wrap continues, cont, which starts with the cursor still
 // at the end of the row before, waiting to wrap, which a clear would clear
 // instead; with nothing on it, or for its mark to change, a blank wraps
-// there first, which the row's text or the clear after takes. was is the
-// mark of a shell's prompt the other row has (see mark). It returns what
+// there first, which the row's text or the clear after takes. joined tells
+// that a row not drawn wraps into it. was is the mark of a shell's prompt the
+// other row has (see mark). It returns what
 // identifies how it drew it.
-func (m *Mirror) row(out *bytes.Buffer, l line, next *line, cont bool, was vt.RowPrompt) []byte {
+func (m *Mirror) row(out *bytes.Buffer, l line, next *line, cont, joined bool, was vt.RowPrompt) []byte {
 	cols := m.t.size.cols
 	if c, _ := m.t.term.Size(); c > 0 {
 		cols = c
@@ -423,17 +436,17 @@ func (m *Mirror) row(out *bytes.Buffer, l line, next *line, cont bool, was vt.Ro
 	case !cont:
 		// Cleared whole, which also undoes a wrap it had.
 		out.WriteString("\x1b[2K")
-		marked = mark(out, l.prompt, was)
+		marked = mark(out, l.prompt, was, joined)
 	case len(l.vt) == 0 || l.prompt != was && !l.startsWide:
 		// The blank wraps the row before into this one, then goes; the
 		// row is marked from its first column.
 		out.WriteString(" \r")
-		marked = mark(out, l.prompt, was)
+		marked = mark(out, l.prompt, was, true)
 	case l.prompt != was && l.prompt != vt.NoPrompt:
 		// A wide character the row before left its last column for
 		// wraps, not a blank: the row is marked after its text, as the
-		// cursor's column takes no mark there (premark clears one).
-		after, marked = markAfter[l.prompt], true
+		// cursor's column takes no mark there (ready clears one).
+		after, marked = markWrapped[l.prompt], true
 	}
 	out.Write(l.vt)
 	out.WriteString(after)
@@ -472,18 +485,21 @@ const (
 	markEnd          = "\x1b]133;D\a" // out of the prompt, the row's mark kept
 )
 
-// markAfter are the marks of a row from a column after its first, where
-// markPrompt would start a line of its own.
-var markAfter = [...]string{
+// markWrapped are the marks of a row a soft wrap continues, which markPrompt
+// and markContinuation would start a line of its own.
+var markWrapped = [...]string{
 	vt.PromptStart:        "\x1b]133;P\a",
 	vt.PromptContinuation: "\x1b]133;P;k=c\a",
 }
 
 // mark marks the other terminal's row, whose first column the cursor is
 // on, as a prompt's start or continuation, or clears the mark it has, was;
-// it reports whether the other terminal is in a prompt then.
-func mark(out *bytes.Buffer, p, was vt.RowPrompt) bool {
+// it reports whether the other terminal is in a prompt then. wrapped tells
+// that the row over it wraps into it, which has to stay.
+func mark(out *bytes.Buffer, p, was vt.RowPrompt, wrapped bool) bool {
 	switch {
+	case p != vt.NoPrompt && wrapped:
+		out.WriteString(markWrapped[p])
 	case p == vt.PromptStart:
 		out.WriteString(markPrompt)
 	case p == vt.PromptContinuation:
@@ -494,11 +510,16 @@ func mark(out *bytes.Buffer, p, was vt.RowPrompt) bool {
 	return p != vt.NoPrompt
 }
 
-// premark clears the mark of row y of the other screen, was, from its
-// first column, before a soft wrap reaches it with a wide character, which
+// ready readies row y of the other screen, drawn as sent, for a soft wrap to
+// reach it with l, which row does not clear. A row that wrapped and does not
+// now is cleared, as text out to its last column leaves the wrap. The mark
+// it has is cleared, from its first column, for a wide character, which
 // keeps the mark, and a row with none (row marks the others).
-func premark(out *bytes.Buffer, y int, l line, was vt.RowPrompt) {
-	if l.startsWide && len(l.vt) > 0 && l.prompt == vt.NoPrompt && was != vt.NoPrompt {
+func ready(out *bytes.Buffer, y int, l line, sent []byte) {
+	if len(sent) > 0 && sent[0] != 0 && !l.wrap {
+		fmt.Fprintf(out, "\x1b[%dH\x1b[0m\x1b[2K", y+1)
+	}
+	if was := keyPrompt(sent); l.startsWide && len(l.vt) > 0 && l.prompt == vt.NoPrompt && was != vt.NoPrompt {
 		fmt.Fprintf(out, "\x1b[%dH%s", y+1, markOutput)
 	}
 }
@@ -628,6 +649,7 @@ var mirroredModes = []vt.Mode{
 	vt.ModeFocusEvent, vt.ModeAltScroll, vt.ModeBracketedPaste, vt.ModeGraphemes,
 	9, 1000, 1002, 1003, 1005, 1006, 1015, 1016, // the mouse's
 	5, // DECSCNM, the screen in reverse video
+	vt.ModeWin32Input,
 }
 
 // mouseEvents and mouseFormats are the mouse's modes of each of its two

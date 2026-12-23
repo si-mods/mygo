@@ -162,7 +162,7 @@ func TestEncoders(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer k.Free()
-	k.Sync(term, false)
+	k.Sync(term, false, false)
 	for _, c := range []struct {
 		ev   KeyEvent
 		want string
@@ -181,7 +181,7 @@ func TestEncoders(t *testing.T) {
 		}
 	}
 	term.Write([]byte("\x1b[?1h"))
-	k.Sync(term, false)
+	k.Sync(term, false, false)
 	if got := string(k.Encode(KeyEvent{Action: KeyPress, Key: KeyArrowUp})); got != "\x1bOA" {
 		t.Errorf("up in cursor key mode = %q", got)
 	}
@@ -901,14 +901,14 @@ func TestEncodeText(t *testing.T) {
 	defer term.Free()
 	k, _ := NewKeyEncoder()
 	defer k.Free()
-	k.Sync(term, false)
+	k.Sync(term, false, false)
 	ev := KeyEvent{Action: KeyPress, Key: KeyE, Mods: ModAlt, Consumed: ModAlt, Text: "é", Unshifted: 'e'}
 	if got := string(k.Encode(ev)); got != "é" {
 		t.Errorf("é = %q", got)
 	}
 	// The Kitty keyboard protocol reporting every key with its text.
 	term.Write([]byte("\x1b[>25u"))
-	k.Sync(term, false)
+	k.Sync(term, false, false)
 	if got := string(k.Encode(KeyEvent{Action: KeyPress, Key: KeyA, Text: "a", Unshifted: 'a'})); got != "\x1b[97;;97u" {
 		t.Errorf("a with its text = %q", got)
 	}

@@ -239,10 +239,39 @@ type KeyEvent struct {
 	Unshifted rune
 	// Composing tells that an input method is composing.
 	Composing bool
+	// Win32 is the key as a Windows keyboard reported it, which only
+	// win32-input-mode encodes; what it leaves zero, the encoder works out.
+	Win32 Win32Key
+}
+
+// Win32Key is a GhosttyKeyEventWin32: what a Windows key message tells of
+// a key.
+type Win32Key struct {
+	// VirtualKey is the message's wParam, and ScanCode and Extended the bits
+	// 16 to 23 and 24 of its lParam.
+	VirtualKey, ScanCode uint8
+	Extended             bool
+	// HasChar tells that Char is known: the UTF-16 unit the key typed, 0 for
+	// none.
+	HasChar bool
+	Char    uint16
+}
+
+// packed is the struct as the C ABIs of every platform pass its eight bytes
+// by value: in one integer register.
+func (w Win32Key) packed() uint64 {
+	v := uint64(w.VirtualKey) | uint64(w.ScanCode)<<16 | uint64(w.Char)<<48
+	if w.Extended {
+		v |= 1 << 32
+	}
+	if w.HasChar {
+		v |= 1 << 40
+	}
+	return v
 }
 
 // KeyEncoder encodes keys as the terminal's modes ask: legacy sequences,
-// xterm's modifyOtherKeys or the Kitty keyboard protocol.
+// xterm's modifyOtherKeys, the Kitty keyboard protocol or win32-input-mode.
 type KeyEncoder struct {
 	h, ev uintptr
 	buf   [128]byte
@@ -276,13 +305,18 @@ func (e *KeyEncoder) Free() {
 const (
 	keyOptKittyFlags       = 6
 	keyOptMacOSOptionAsAlt = 7
+	keyOptWin32Input       = 9
 )
 
-// Sync takes the terminal's modes, and whether Option is Alt on macOS.
-func (e *KeyEncoder) Sync(t *Terminal, optionAsAlt bool) {
+// Sync takes the terminal's modes, whether Option is Alt on macOS, and
+// whether keys go as the console's records (win32-input-mode), which the
+// Kitty keyboard protocol comes before.
+func (e *KeyEncoder) Sync(t *Terminal, optionAsAlt, win32 bool) {
 	call(fnKeyEncoderSetFromTerminal, e.h, t.h)
 	v := int32(b2u(optionAsAlt))
 	call(fnKeyEncoderSet, e.h, keyOptMacOSOptionAsAlt, uintptr(unsafe.Pointer(&v)))
+	// Set each time: taking the terminal's modes turned it off.
+	call(fnKeyEncoderSet, e.h, keyOptWin32Input, uintptr(unsafe.Pointer(&win32)))
 }
 
 // Encode returns the bytes the program reads for k, valid until the next
@@ -294,6 +328,7 @@ func (e *KeyEncoder) Encode(k KeyEvent) []byte {
 	call(fnKeyEventSetConsumedMods, e.ev, uintptr(k.Consumed))
 	call(fnKeyEventSetComposing, e.ev, b2u(k.Composing))
 	call(fnKeyEventSetUnshifted, e.ev, uintptr(k.Unshifted))
+	call(fnKeyEventSetWin32, e.ev, uintptr(k.Win32.packed()))
 	// The event keeps the text's address until it is encoded.
 	var pin runtime.Pinner
 	defer pin.Unpin()

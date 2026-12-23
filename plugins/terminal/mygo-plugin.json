@@ -4,37 +4,37 @@
       "files": {
         "darwin-amd64": {
           "name": "libghostty-vt.dylib",
-          "sha256": "d1c700f94b998e8844c8009b382217842ba7187573d785b65345721b577279fe",
-          "url": "https://github.com/si-mods/mygo/releases/download/libghostty-vt-108cacb17ed8/libghostty-vt-darwin-amd64.dylib"
+          "sha256": "cc98dd3f5a2e87b54c46dea93052a16f4c2b9d2ef78267de563323203ffc2815",
+          "url": "https://github.com/si-mods/mygo/releases/download/libghostty-vt-58deb5fb9250/libghostty-vt-darwin-amd64.dylib"
         },
         "darwin-arm64": {
           "name": "libghostty-vt.dylib",
-          "sha256": "a607214fd0a9fdead45c8d995346e959568d0dd9f6fd3974a66f1c6f5cb4cbd0",
-          "url": "https://github.com/si-mods/mygo/releases/download/libghostty-vt-108cacb17ed8/libghostty-vt-darwin-arm64.dylib"
+          "sha256": "9ad488da5fb439d89b241e5233e90f8ff415eecba54d708a00c4064c2814c235",
+          "url": "https://github.com/si-mods/mygo/releases/download/libghostty-vt-58deb5fb9250/libghostty-vt-darwin-arm64.dylib"
         },
         "linux-amd64": {
           "name": "libghostty-vt.so",
-          "sha256": "5d3b0bd403dc8c9a3b5a1f336781ec99ff2db8fc4a1468b6cc676a3775ede67f",
-          "url": "https://github.com/si-mods/mygo/releases/download/libghostty-vt-108cacb17ed8/libghostty-vt-linux-amd64.so"
+          "sha256": "77fbe0876a62e48f0968a83a006d878f30e95ecfeba9bb8b16a39b33b391702f",
+          "url": "https://github.com/si-mods/mygo/releases/download/libghostty-vt-58deb5fb9250/libghostty-vt-linux-amd64.so"
         },
         "linux-arm64": {
           "name": "libghostty-vt.so",
-          "sha256": "5263c088854b9550502c817ff5134920741bf273a82f6977d79aa5a7a42d0ae3",
-          "url": "https://github.com/si-mods/mygo/releases/download/libghostty-vt-108cacb17ed8/libghostty-vt-linux-arm64.so"
+          "sha256": "49f5471fafaf53fac8e3531324366c4ccfb45d6966ba7a6ea907f7e5c6c66fb2",
+          "url": "https://github.com/si-mods/mygo/releases/download/libghostty-vt-58deb5fb9250/libghostty-vt-linux-arm64.so"
         },
         "windows-amd64": {
           "name": "ghostty-vt.dll",
-          "sha256": "d38be84d814fe4eed1b690986b542aeaf746f30ca5a2679a5f85845cdde12ae2",
-          "url": "https://github.com/si-mods/mygo/releases/download/libghostty-vt-108cacb17ed8/libghostty-vt-windows-amd64.dll"
+          "sha256": "e9e2ac5ad3f701ee27cbdae7c18d431bd9d09171026f0533d8aba3ce7cacbe1c",
+          "url": "https://github.com/si-mods/mygo/releases/download/libghostty-vt-58deb5fb9250/libghostty-vt-windows-amd64.dll"
         },
         "windows-arm64": {
           "name": "ghostty-vt.dll",
-          "sha256": "e414641c5bd0d1633be46ed4de12d9f1ea4eaa1b58c298a86914699239ee955b",
-          "url": "https://github.com/si-mods/mygo/releases/download/libghostty-vt-108cacb17ed8/libghostty-vt-windows-arm64.dll"
+          "sha256": "900d77833a7eab1ede4e8b6d41f04b9034af24e453e0188de57c2646675d7511",
+          "url": "https://github.com/si-mods/mygo/releases/download/libghostty-vt-58deb5fb9250/libghostty-vt-windows-arm64.dll"
         }
       },
       "name": "libghostty-vt",
-      "source": "https://github.com/ghostty-org/ghostty/tree/108cacb17ed8990840cd14abfce43d8ed8503ca1"
+      "source": "https://github.com/ghostty-org/ghostty/tree/58deb5fb92503433c9da25047f9e7932b0ef1a2c"
     }
   ]
 }

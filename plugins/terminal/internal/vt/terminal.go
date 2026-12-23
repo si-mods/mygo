@@ -383,6 +383,9 @@ const (
 	// ModeColorScheme has the terminal tell the program when its colors
 	// go from light to dark or back (CSI ? 997 ; 1 n for dark, 2 light).
 	ModeColorScheme Mode = 2031
+	// ModeWin32Input asks for keys as the Windows console's input records,
+	// as ConPTY does for the life of its console.
+	ModeWin32Input Mode = 9001
 )
 
 // Mode reports whether a mode is set.
