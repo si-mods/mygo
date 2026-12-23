@@ -1408,3 +1408,58 @@ func TestZeroAllocHotPath(t *testing.T) {
 		t.Errorf("CellGraphemes = %q, want %q", got, "👍🏽")
 	}
 }
+
+func TestTextAndSelectionStripKittyPlaceholders(t *testing.T) {
+	loadLib(t)
+	term, err := NewTerminal(40, 6, Effects{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Free()
+	term.SetModeDefault(ModeGraphemes, true)
+
+	// Row 0: normal text.
+	// Row 1: pure Kitty Unicode placeholder row (row 0, cols 0..2).
+	// Row 2: framed Kitty Unicode placeholder row (as omp renders cards).
+	// Row 3: inline placeholder between words plus normal combining accent.
+	ph := func(row, col rune) string {
+		return string([]rune{PlaceholderRune, row, col})
+	}
+	term.Write([]byte(
+		"before\r\n" +
+			ph(0x0305, 0x0305) + ph(0x0305, 0x030d) + ph(0x0305, 0x030e) + "\r\n" +
+			ph(0x030d, 0x0305) + ph(0x030d, 0x030d) + "   │\r\n" +
+			"left" + ph(0x030e, 0x0305) + "right e\u0301",
+	))
+
+	got := term.Text()
+	if strings.ContainsRune(got, PlaceholderRune) {
+		t.Fatalf("Text() leaked Kitty placeholder rune: %q", got)
+	}
+	want := "before\n\n     │\nleft right e\u0301"
+	if got != want {
+		t.Errorf("Text() = %q, want %q", got, want)
+	}
+
+	// SelectionText must strip placeholders too.
+	sel, ok := term.SelectAll()
+	if !ok {
+		t.Fatal("SelectAll failed")
+	}
+	term.SetSelection(&sel)
+	selText, ok := term.SelectionText()
+	if !ok {
+		t.Fatal("SelectionText failed")
+	}
+	if strings.ContainsRune(selText, PlaceholderRune) {
+		t.Fatalf("SelectionText() leaked Kitty placeholder rune: %q", selText)
+	}
+	if selText != want {
+		t.Errorf("SelectionText() = %q, want %q", selText, want)
+	}
+
+	// VT snapshot must still keep the placeholder cells so rendering/mirroring works.
+	if !strings.ContainsRune(string(term.VT()), PlaceholderRune) {
+		t.Fatalf("VT() stripped Kitty placeholder rune; snapshots must preserve virtual placements")
+	}
+}
