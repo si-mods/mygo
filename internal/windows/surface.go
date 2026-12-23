@@ -1013,13 +1013,27 @@ func (s *surface) win32Key(vk, lp uintptr, release bool) platform.Win32Key {
 		at += 256
 	}
 	if !release {
-		s.typed[at] = s.typedChar()
+		s.typed[at] = keyChar(vk, s.typedChar())
 	}
 	k.Char = s.typed[at]
 	if release {
 		s.typed[at] = 0
 	}
 	return k
+}
+
+// keyChar returns the character of the record of a key, whose first WM_CHAR is
+// c. A dead key before one of the control keys, which it does not combine
+// with, comes first: the accent is not the character of Enter, by which cmd
+// runs a line.
+func keyChar(vk uintptr, c uint16) uint16 {
+	switch vk {
+	case 0x08, 0x09, 0x0D, 0x1B: // Backspace, Tab, Enter and Esc
+		if c >= ' ' && c != 0x7F {
+			return uint16(vk)
+		}
+	}
+	return c
 }
 
 // typedChar returns the character of the key whose WM_KEYDOWN is handled,

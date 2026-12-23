@@ -1602,7 +1602,7 @@ func (v *view) keyDown(ev ui.KeyEvent) bool {
 	if ev.Key == ui.KeyUnknown {
 		// A modifier on its own, or a key of no name, which a console
 		// program hears of. The system keeps it, as Alt for the menu.
-		if v.sendWin32(ev, vt.KeyPress) && typesChar(ev.Win32) {
+		if v.sendWin32(ev, vt.KeyPress) && typesAfter(ev) {
 			v.pending = &pendingKey{sent: true} // the text still comes
 		}
 		return false
@@ -1651,7 +1651,7 @@ func (v *view) sendPressed(ev ui.KeyEvent) bool {
 	}
 	if v.sendWin32(ev, vt.KeyPress) {
 		v.pending = nil
-		if typesChar(ev.Win32) {
+		if typesAfter(ev) {
 			// The record has the character, whose text still comes.
 			v.pending = &pendingKey{key: k, sent: true}
 		}
@@ -1797,6 +1797,9 @@ func (v *view) clearScreen() bool {
 func (v *view) KeyReleased(ev ui.KeyEvent) bool {
 	if ev.Key == ui.KeyUnknown {
 		v.sendWin32(ev, vt.KeyRelease)
+		if p := v.pending; p != nil && p.sent && p.key == vt.KeyUnidentified && ev.Win32.Char != 0 {
+			v.pending = nil // its text came, or never will
+		}
 		return false
 	}
 	k, unshifted := vtKey(ev.Key)
@@ -1919,9 +1922,13 @@ func (v *view) sendWin32(ev ui.KeyEvent, action vt.KeyAction) bool {
 	return v.sendKey(k)
 }
 
-// typesChar reports whether the system types the character of a key message
-// as text too, as it does not a control character.
-func typesChar(w ui.Win32Key) bool { return w.Char >= ' ' && w.Char != 0x7F }
+// typesAfter reports whether the system types the character of a key message
+// as text too, after it, as it does not a control character, nor one with Alt,
+// which is for the menu; AltGr is Ctrl and Alt.
+func typesAfter(ev ui.KeyEvent) bool {
+	c := ev.Win32.Char
+	return c >= ' ' && c != 0x7F && ev.Mods&(ui.Ctrl|ui.Alt) != ui.Alt
+}
 
 // win32Mods are the modifiers of a key message, with the sides and locks.
 func win32Mods(m ui.Modifiers, w ui.Win32Key) vt.Mods {

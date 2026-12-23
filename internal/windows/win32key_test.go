@@ -11,6 +11,19 @@ import (
 	"github.com/egoist/mygo/internal/platform"
 )
 
+// TestDeadKeyBeforeEnter: an accent that Enter does not combine with is typed
+// before it, and is not Enter's character.
+func TestDeadKeyBeforeEnter(t *testing.T) {
+	for _, tc := range []struct {
+		vk      uintptr
+		c, want uint16
+	}{{0x0D, '~', '\r'}, {0x0D, '\r', '\r'}, {0x0D, '\n', '\n'}, {0x08, '`', 8}, {0x08, 0x7F, 0x7F}, {'E', 'é', 'é'}, {' ', '~', '~'}, {0x26, 0, 0}} {
+		if got := keyChar(tc.vk, tc.c); got != tc.want {
+			t.Errorf("vk %#x after %q: %q, want %q", tc.vk, rune(tc.c), rune(got), rune(tc.want))
+		}
+	}
+}
+
 // TestWin32Key: a key's message and the one TranslateMessage posts for it tell
 // what a console's record has, and the character stays to be typed.
 func TestWin32Key(t *testing.T) {

@@ -269,3 +269,29 @@ func TestWindowsKeysRolledOver(t *testing.T) {
 		t.Errorf("sent %q, want %q", got, want)
 	}
 }
+
+// TestTextAfterAltKeysToAConPTY: Alt and a key type no text, so what an input
+// method commits next is not taken for theirs.
+func TestTextAfterAltKeysToAConPTY(t *testing.T) {
+	loadLib(t)
+	for name, ev := range map[string]ui.KeyEvent{
+		"an unnamed key": {Mods: ui.Alt, Win32: ui.Win32Key{VirtualKey: 0xE2, ScanCode: 86, Char: '<'}},
+		"a letter":       {Key: ui.KeyA, Mods: ui.Alt, Win32: ui.Win32Key{VirtualKey: 'A', ScanCode: 30, Char: 'a'}},
+	} {
+		conn := newPipe()
+		term, err := New(Options{Conn: conn, NoDefaultKeybinds: true, ConPTY: func() bool { return true }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer term.Close()
+		term.Feed([]byte(win32On))
+		tt := newTester(func() { show(term) }, 400, 200)
+		tt.Frame()
+		term.v.keyDown(ev)
+		conn.take(term)
+		term.v.typed("你好")
+		if got := conn.take(term); got != "你好" {
+			t.Errorf("after Alt and %s, the text sent was %q", name, got)
+		}
+	}
+}
