@@ -142,9 +142,14 @@ func restoreWindowState(key string, p *platform.WindowOptions) {
 // places windows in pixels (Windows) restores the state's pixels. It
 // takes X and Y only for a state without pixels while every display has
 // the same scale: where scales differ, DIPs change with them, and
-// earlier versions' were in the scale of the window's display.
+// earlier versions' were in the scale of the window's display. Saved
+// bounds are clamped fully inside the work area of the display they
+// overlap most, centered on the primary display when disconnected, and
+// replaced with the default size when they fill the whole work area
+// (placeRestored).
 func restoreWindowStateFrom(st WindowState, p *platform.WindowOptions, b platform.Backend) {
 	r := Rectangle{st.X, st.Y, st.Width, st.Height}
+	def := Size{p.Width, p.Height}
 	p.UseContentSize = false
 	p.Maximized, p.FullScreen = st.Maximized, st.FullScreen
 	p.Width, p.Height = r.Width, r.Height
@@ -154,13 +159,17 @@ func restoreWindowStateFrom(st WindowState, p *platform.WindowOptions, b platfor
 		return
 	}
 	displays := b.Screen().Displays()
-	if work, ok := displayOf(r, displays); ok && (!inPixels || (pixels.Width <= 0 && sameScale(displays))) {
-		// The display may not be the one the state was saved on, or be
-		// smaller now: a window taller than it would have its title bar
-		// under the menu bar, out of reach.
-		f := platform.FitWindow(platform.Rect(r), work, 100, 50)
+	if len(displays) > 0 && (!inPixels || (pixels.Width <= 0 && sameScale(displays))) {
+		f, shows := placeRestoredInfo(r, def, displays)
 		p.X, p.Y, p.Width, p.Height = f.X, f.Y, f.Width, f.Height
-		p.Center = false
+		if shows {
+			p.Center = false
+			return
+		}
+		// Off every display or corrupted full-work-area bounds: center on
+		// the primary display.
+		p.X, p.Y = 0, 0
+		p.Center = true
 		return
 	}
 	for _, d := range displays {
@@ -171,6 +180,76 @@ func restoreWindowStateFrom(st WindowState, p *platform.WindowOptions, b platfor
 	p.Center = true
 }
 
+// placeRestored returns where a window whose normal bounds were saved as r
+// shows again. It keeps its place and size inside the work area of the
+// display it shows on most, or is centered in the primary display's when it
+// shows on none. Bounds as large as the work area are not normal bounds
+// but a maximized or full-screen frame that was saved as them (by an older
+// version, or Electron's, which saved the bounds of a full-screen window):
+// a window given them would cover the display, be taken for a maximized
+// one that cannot become smaller again, and, where the menu bar and the
+// Dock hide, run under the menu bar with its edges out of reach. It gets
+// def, its size of a first launch (capped at 90% of the work area),
+// centered on that display instead.
+func placeRestored(r Rectangle, def Size, displays []platform.Display) Rectangle {
+	out, _ := placeRestoredInfo(r, def, displays)
+	return out
+}
+
+func placeRestoredInfo(r Rectangle, def Size, displays []platform.Display) (Rectangle, bool) {
+	if len(displays) == 0 {
+		return r, true
+	}
+	pr := platform.Rect{X: r.X, Y: r.Y, Width: r.Width, Height: r.Height}
+	wa, shows := platform.PrimaryWorkArea(displays), false
+	for _, d := range displays {
+		if overlapArea(d.WorkArea, pr) > 0 {
+			wa, shows = platform.WorkAreaFor(pr, displays), true
+			break
+		}
+	}
+	if wa.Width <= 0 || wa.Height <= 0 {
+		return r, shows
+	}
+	if fillsWorkArea(r, wa) {
+		dw, dh := def.Width, def.Height
+		if dw <= 0 {
+			dw = wa.Width * 4 / 5
+		} else {
+			dw = min(dw, wa.Width*9/10)
+		}
+		if dh <= 0 {
+			dh = wa.Height * 4 / 5
+		} else {
+			dh = min(dh, wa.Height*9/10)
+		}
+		c := platform.Centered(platform.Size{Width: dw, Height: dh}, wa)
+		return Rectangle{c.X, c.Y, c.Width, c.Height}, false
+	}
+	if !shows {
+		c := platform.Centered(platform.Size{Width: r.Width, Height: r.Height}, wa)
+		return Rectangle{c.X, c.Y, c.Width, c.Height}, false
+	}
+	w, h := min(r.Width, wa.Width), min(r.Height, wa.Height)
+	x := min(max(r.X, wa.X), wa.X+wa.Width-w)
+	y := min(max(r.Y, wa.Y), wa.Y+wa.Height-h)
+	return Rectangle{x, y, w, h}, true
+}
+
+// fillsWorkArea reports whether r is as large as the work area wa.
+func fillsWorkArea(r Rectangle, wa platform.Rect) bool {
+	return r.Width >= wa.Width && r.Height >= wa.Height
+}
+
+func overlapArea(a, b platform.Rect) int {
+	w := min(a.X+a.Width, b.X+b.Width) - max(a.X, b.X)
+	h := min(a.Y+a.Height, b.Y+b.Height) - max(a.Y, b.Y)
+	if w <= 0 || h <= 0 {
+		return 0
+	}
+	return w * h
+}
+
 // sameScale reports whether all the displays have the same scale.
 func sameScale(displays []platform.Display) bool {
 	for _, d := range displays {
@@ -179,23 +258,6 @@ func sameScale(displays []platform.Display) bool {
 		}
 	}
 	return true
-}
-
-// displayOf returns the work area of the display with the most of r,
-// among those where enough of r shows to reach it, and whether there is
-// one.
-func displayOf(r Rectangle, displays []platform.Display) (platform.Rect, bool) {
-	var work platform.Rect
-	largest := -1
-	for _, d := range displays {
-		a := d.WorkArea
-		w := min(a.X+a.Width, r.X+r.Width) - max(a.X, r.X)
-		h := min(a.Y+a.Height, r.Y+r.Height) - max(a.Y, r.Y)
-		if w >= min(100, r.Width) && h >= min(50, r.Height) && w*h > largest {
-			work, largest = a, w*h
-		}
-	}
-	return work, largest >= 0
 }
 
 // initState records the state of a window just created with the options
@@ -255,7 +317,7 @@ func (w *Window) captureState() {
 		return
 	}
 	loadWindowStates()
-	st := captureWindowState(windowStates.byKey[w.stateKey], n)
+	st := captureWindowStateOn(windowStates.byKey[w.stateKey], n, backend().Screen().Displays())
 	if st.Width <= 0 || st.Height <= 0 {
 		return
 	}
@@ -269,22 +331,55 @@ func (w *Window) captureState() {
 // full screen or minimized window keeps st's normal bounds, and so does
 // one whose bounds or pixels the system does not give.
 func captureWindowState(st WindowState, n platform.Window) WindowState {
-	st.Maximized, st.FullScreen = n.IsMaximized(), n.IsFullScreen()
-	if st.Maximized || st.FullScreen || n.IsMinimized() {
+	return captureWindowStateOn(st, n, nil)
+}
+
+func captureWindowStateOn(st WindowState, n platform.Window, displays []platform.Display) WindowState {
+	maximized, full, minimized := n.IsMaximized(), n.IsFullScreen(), n.IsMinimized()
+	if maximized || full || minimized {
+		st.Maximized, st.FullScreen = maximized, full
 		return st
 	}
 	b := n.Bounds()
+	next := nextWindowState(st, maximized, full, minimized, Rectangle(b), displays)
+	if next.Maximized || next.FullScreen || b.Width <= 0 || b.Height <= 0 {
+		return next
+	}
 	var px platform.Rect
 	if w, ok := n.(platform.WindowStateWindow); ok {
 		px = w.WindowStateBounds()
 		if px.Width <= 0 || px.Height <= 0 {
+			st.Maximized, st.FullScreen = maximized, full
 			return st
 		}
 	}
-	if b.Width > 0 && b.Height > 0 {
-		st.X, st.Y, st.Width, st.Height = b.X, b.Y, b.Width, b.Height
-		st.PixelX, st.PixelY, st.PixelWidth, st.PixelHeight = px.X, px.Y, px.Width, px.Height
+	next.PixelX, next.PixelY, next.PixelWidth, next.PixelHeight = px.X, px.Y, px.Width, px.Height
+	return next
+}
+
+// nextWindowState is the state of a window that was prev, now maximized,
+// full screen or minimized as told, with the bounds b. Only bounds of the
+// normal state are kept as the normal bounds. Bounds as large as the work
+// area of the display the window is on are a maximized or full-screen
+// frame whatever the window says: one on its way out of full screen, whose
+// style may say it left before its frame shrank back, or one filling the
+// display as macOS's tiling does, which AppKit need not call zoomed. The
+// window is kept as maximized, with the normal bounds it had before, so
+// that it gets back to them.
+func nextWindowState(prev WindowState, maximized, full, minimized bool, b Rectangle, displays []platform.Display) WindowState {
+	st := prev
+	st.Maximized, st.FullScreen = maximized, full
+	if maximized || full || minimized || b.Width <= 0 || b.Height <= 0 {
+		return st
 	}
+	if len(displays) > 0 {
+		wa := platform.WorkAreaFor(platform.Rect{X: b.X, Y: b.Y, Width: b.Width, Height: b.Height}, displays)
+		if wa.Width > 0 && wa.Height > 0 && fillsWorkArea(b, wa) {
+			st.Maximized = true
+			return st
+		}
+	}
+	st.X, st.Y, st.Width, st.Height = b.X, b.Y, b.Width, b.Height
 	return st
 }
 

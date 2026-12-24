@@ -1697,15 +1697,29 @@ func (w *window) Restore() {
 	}
 }
 
+// planSetFullScreen decides how SetFullScreen(want) updates fullScreenOnShow
+// and whether to call toggleFullScreen:. A window that is not yet visible
+// defers entering or clearing full screen until it is ordered in, so AppKit
+// is not asked to move an unshown window into its own Space.
+func planSetFullScreen(want, hasStyle, visible, fullScreenOnShow bool) (nextOnShow, toggle bool) {
+	if !hasStyle && !visible {
+		return want, false
+	}
+	if want == (fullScreenOnShow || hasStyle) {
+		return fullScreenOnShow, false
+	}
+	if fullScreenOnShow {
+		return false, false
+	}
+	return false, true
+}
+
 func (w *window) SetFullScreen(v bool) {
-	if v == w.IsFullScreen() {
-		return
+	next, toggle := planSetFullScreen(v, w.hasStyle(styleFullScreen), sendBool(w.win, "isVisible"), w.fullScreenOnShow)
+	w.fullScreenOnShow = next
+	if toggle {
+		send(w.win, "toggleFullScreen:", 0)
 	}
-	if w.fullScreenOnShow {
-		w.fullScreenOnShow = false
-		return
-	}
-	send(w.win, "toggleFullScreen:", 0)
 }
 
 // enterFullScreenLater takes a window created in full screen there on the
