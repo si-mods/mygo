@@ -1073,6 +1073,9 @@ func webKit() error {
 	if errWebKit == nil && theBackend != nil && theBackend.IsMainThread() {
 		cookiesOnce.Do(persistCookies)
 		schemeOnce.Do(colorSchemeToWebKit)
+		// WebKit's libraries may have installed signal handlers without
+		// SA_ONSTACK as they loaded and initialized (signals.go).
+		guardSignals()
 	}
 	return errWebKit
 }
