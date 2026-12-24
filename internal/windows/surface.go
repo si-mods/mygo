@@ -42,6 +42,8 @@ var (
 	procImmSetCandidateWindow = imm32.NewProc("ImmSetCandidateWindow")
 	procImmAssociateContextEx = imm32.NewProc("ImmAssociateContextEx")
 	procImmNotifyIME          = imm32.NewProc("ImmNotifyIME")
+	procImmGetVirtualKey      = imm32.NewProc("ImmGetVirtualKey")
+	procMapVirtualKeyW        = user32.NewProc("MapVirtualKeyW")
 	surfaceClassRegistered    bool
 	surfaceCursors            = map[platform.Cursor]uintptr{}
 	surfaceWheelLines         = 0
@@ -87,6 +89,7 @@ const (
 	gcsCompStr           = 0x0008
 	gcsCursorPos         = 0x0080
 	gcsResultStr         = 0x0800
+	mapvkVscToVkEx       = 3
 	cfsPoint             = 0x0002
 	cfsExclude           = 0x0080
 	iaceDefault          = 0x0010
@@ -1401,6 +1404,9 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 		s.clientComposition.Reset()
 		s.keyTaken, s.menuRan, s.acted = false, false, false
 		modifiers := mods()
+		if wp == vkProcessKey {
+			wp = s.resolveProcessKey(lp, modifiers)
+		}
 		if modifierKey(wp) {
 			s.send(platform.SurfaceEvent{Kind: platform.ModifiersChanged, Mods: modifiers})
 		}
@@ -1426,6 +1432,9 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 		return 0, m == wmKeyDown || rawTaken || s.capture
 	case wmKeyUp, wmSysKeyUp:
 		modifiers := mods()
+		if wp == vkProcessKey {
+			wp = s.resolveProcessKey(lp, modifiers)
+		}
 		if modifierKey(wp) {
 			s.send(platform.SurfaceEvent{Kind: platform.ModifiersChanged, Mods: modifiers})
 		}
@@ -1555,6 +1564,72 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 		return 0, true
 	}
 	return 0, false
+}
+
+// imeComposing reports whether the input method has a composition in
+// progress (a non-empty preedit string).
+func (s *surface) imeComposing() bool {
+	himc, _, _ := procImmGetContext.Call(s.hwnd)
+	if himc == 0 {
+		return false
+	}
+	defer procImmReleaseContext.Call(s.hwnd, himc)
+	n, _, _ := procImmGetCompositionStrW.Call(himc, gcsCompStr, 0, 0)
+	return int32(n) > 0
+}
+
+// resolveProcessKey recovers the key behind a VK_PROCESSKEY that a CJK
+// input method reports for a shortcut chord while it is not composing, as
+// Microsoft Pinyin and the Japanese IME do for Ctrl+C or Ctrl+Tab with the
+// IME on: otherwise no shortcut or terminal chord works while one is.
+func (s *surface) resolveProcessKey(lp uintptr, modifiers platform.Modifiers) uintptr {
+	if !shortcutModifiers(modifiers) {
+		return vkProcessKey
+	}
+	return resolveProcessKeyVK(vkProcessKey, lp, modifiers, s.imeComposing(),
+		func() uintptr {
+			vk, _, _ := procImmGetVirtualKey.Call(s.hwnd)
+			return vk
+		},
+		func(sc uintptr) uintptr {
+			vk, _, _ := procMapVirtualKeyW.Call(sc, mapvkVscToVkEx)
+			return vk
+		})
+}
+
+// shortcutModifiers reports whether modifiers make a key a shortcut chord
+// rather than text: Ctrl, Alt or the Windows key. Shift alone types.
+func shortcutModifiers(modifiers platform.Modifiers) bool {
+	return modifiers&(platform.ModCtrl|platform.ModAlt|platform.ModSuper) != 0
+}
+
+// resolveProcessKeyVK returns the virtual key behind vk, a VK_PROCESSKEY of
+// a shortcut chord pressed while the input method composes nothing: first
+// what immVK (ImmGetVirtualKey) reports, then what mapVSC
+// (MapVirtualKeyW, MAPVK_VSC_TO_VK_EX) makes of the scancode in lp, as
+// TranslateMessage may already have put ImmGetVirtualKey back to
+// VK_PROCESSKEY by the time WM_KEYDOWN is dispatched. Anything else, keys
+// typed into a composition and keys without a shortcut modifier, stays the
+// input method's.
+func resolveProcessKeyVK(vk, lp uintptr, modifiers platform.Modifiers, composing bool, immVK func() uintptr, mapVSC func(scancode uintptr) uintptr) uintptr {
+	if vk != vkProcessKey || composing || !shortcutModifiers(modifiers) {
+		return vk
+	}
+	usable := func(real uintptr) bool { return real != 0 && real != vkProcessKey && real != 0xFF }
+	if immVK != nil {
+		if real := immVK(); usable(real) {
+			return real
+		}
+	}
+	if sc := (lp >> 16) & 0xFF; sc != 0 && mapVSC != nil {
+		if lp&(1<<24) != 0 {
+			sc |= 0xE000 // extended: MAPVK_VSC_TO_VK_EX takes the E0 prefix
+		}
+		if real := mapVSC(sc); usable(real) {
+			return real
+		}
+	}
+	return vk
 }
 
 // imeString reads a composition string of an input context.

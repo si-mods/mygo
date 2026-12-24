@@ -749,6 +749,11 @@ const (
 	// than an enclosing native sheet: WindowHandler.SurfaceEvent reports
 	// it, and changes nothing.
 	SurfaceScrollsAt
+	// AccessibilityOff reports that no assistive technology has queried
+	// the surface recently and no client is listening, so the content may
+	// stop rebuilding and sending accessibility trees every frame until
+	// asked again (AccessibilityOn).
+	AccessibilityOff
 )
 
 // EditCommands are the menu roles of edit commands, which native UI takes as

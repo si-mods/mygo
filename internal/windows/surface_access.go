@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unicode/utf16"
 	"unsafe"
 
@@ -266,6 +267,11 @@ type uiaTree struct {
 	order []*uiaElement // in the order of the content's tree
 	focus uint64
 	quiet bool // building the tree a client asked for
+	// active reports whether the content currently pushes accessibility
+	// trees to this surface; lastQuery records the last external
+	// WM_GETOBJECT request so an idle one-off query can release the latch.
+	active    bool
+	lastQuery time.Time
 	// announced is the text of the live region of announcements, and
 	// alerted that of the alerts'.
 	announced, alerted string
@@ -428,6 +434,19 @@ func boolVariant(v bool) variant {
 	return variant{VT: vtBool}
 }
 
+// accessIdleTimeout is how long after the last external UIA query before
+// we release the accessibility latch when no UIA client is listening. A
+// one-off WM_GETOBJECT from an IME, clipboard tool, or window manager
+// otherwise keeps rebuilding and diffing the full UIA tree on every
+// animation frame.
+const accessIdleTimeout = 15 * time.Second
+
+// shouldReleaseAccess reports whether an active UIA latch has been idle
+// past accessIdleTimeout with no listening UIA clients.
+func shouldReleaseAccess(active bool, lastQuery, now time.Time, hasClients bool) bool {
+	return active && !lastQuery.IsZero() && now.Sub(lastQuery) > accessIdleTimeout && !hasClients
+}
+
 // accessRoot returns the root of the tree UI Automation sees, asking the
 // content for the tree while it has none, as before its first frame.
 func (s *surface) accessRoot() *uiaElement {
@@ -439,7 +458,9 @@ func (s *surface) accessRoot() *uiaElement {
 		t.root.root = true
 		s.access = t
 	}
-	if len(t.order) == 0 {
+	t.lastQuery = time.Now()
+	if !t.active || len(t.order) == 0 {
+		t.active = true
 		t.quiet = true
 		s.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
 		t.quiet = false
@@ -465,9 +486,16 @@ func (s *surface) getObject(wp, lp uintptr) (uintptr, bool) {
 // UpdateAccessibility shows UI Automation the content's last frame, and
 // tells its clients what changed.
 func (s *surface) UpdateAccessibility(tree *platform.AccessTree) {
-	if t := s.access; t != nil && tree != nil {
-		t.update(tree)
+	t := s.access
+	if t == nil || tree == nil {
+		return
 	}
+	if shouldReleaseAccess(t.active, t.lastQuery, time.Now(), listening()) {
+		t.active = false
+		s.send(platform.SurfaceEvent{Kind: platform.AccessibilityOff})
+		return
+	}
+	t.update(tree)
 }
 
 // destroyAccess disconnects the tree when the surface's window goes.

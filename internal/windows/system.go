@@ -132,7 +132,43 @@ func unicodeTextToLF(text string) string {
 	return strings.ReplaceAll(text, "\r\n", "\n")
 }
 
+func isWinClipboard(s *winClipboardSource) bool { return currentWinClipboard() == s }
+
+// readOwnClipboard reads format f straight from s, the data this process
+// put on the clipboard while it still owns it, as ReadData does: opening
+// the clipboard for it would contend with other apps' readers, and render
+// our own delayed data back to us through OLE on the main thread. ok is
+// false when the caller must read the system clipboard instead: s is nil,
+// or stillCurrent says another owner took the clipboard while s was read.
+// A format s lacks reads as nil, as it would from the system clipboard.
+func readOwnClipboard(s *winClipboardSource, f transfer.Format, stillCurrent func(*winClipboardSource) bool) (b []byte, ok bool) {
+	if s == nil {
+		return nil, false
+	}
+	b, err := s.data.Read(f)
+	if !stillCurrent(s) {
+		return nil, false
+	}
+	if err != nil {
+		return nil, true
+	}
+	return b, true
+}
+
+// ownClipboardText returns text this process put on the clipboard as
+// ReadText returns it from CF_UNICODETEXT, which the clipboard offers it
+// as: up to a NUL, with line endings LF and invalid UTF-8 replaced.
+func ownClipboardText(b []byte) string {
+	if i := bytes.IndexByte(b, 0); i >= 0 {
+		b = b[:i]
+	}
+	return unicodeTextToLF(unicodeTextLineEndings.Replace(string([]rune(string(b)))))
+}
+
 func (c clipboard) ReadText() string {
+	if b, ok := readOwnClipboard(currentWinClipboard(), transfer.Text, isWinClipboard); ok {
+		return ownClipboardText(b)
+	}
 	if !c.open() {
 		return ""
 	}
@@ -149,6 +185,9 @@ func (c clipboard) WriteText(text string) { _ = c.WriteData(transfer.TextData(te
 
 // CF_HTML wraps a fragment in a header of byte offsets.
 func (c clipboard) ReadHTML() string {
+	if b, ok := readOwnClipboard(currentWinClipboard(), transfer.HTML, isWinClipboard); ok {
+		return string(b)
+	}
 	if !c.open() {
 		return ""
 	}
@@ -195,6 +234,9 @@ func htmlData(markup string) []byte {
 }
 
 func (c clipboard) ReadImage() []byte {
+	if b, ok := readOwnClipboard(currentWinClipboard(), transfer.PNG, isWinClipboard); ok {
+		return b
+	}
 	if !c.open() {
 		return nil
 	}
