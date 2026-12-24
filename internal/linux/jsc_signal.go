@@ -4,6 +4,7 @@ package linux
 
 import (
 	"os"
+	"sync/atomic"
 
 	"github.com/ebitengine/purego"
 )
@@ -30,17 +31,25 @@ import (
 
 const jscGCSig = 34
 
+// jscConfiguredSignal is the signal configureJSCSignal told JavaScriptCore
+// to use for GC thread suspension, or 0. guardSignals routes that signal
+// through its trampoline.
+var jscConfiguredSignal atomic.Int32
+
 // configureJSCSignal tells JavaScriptCore to use signal 34 for GC thread
 // suspension in this process, when the user did not set JSC_SIGNAL_FOR_GC and
 // signal 34 is free.
 func configureJSCSignal(jsc ptr) {
-	pickJSCSignal(os.Getenv, signalFree, func(sig int32) bool {
+	ok := pickJSCSignal(os.Getenv, signalFree, func(sig int32) bool {
 		var configure func(int32) bool
 		if jsc == 0 || !bind(jsc, &configure, "JSConfigureSignalForGC") {
 			return false
 		}
 		return configure(sig)
 	})
+	if ok {
+		jscConfiguredSignal.Store(jscGCSig)
+	}
 }
 
 func pickJSCSignal(getenv func(string) string, free func(int) bool, configure func(int32) bool) bool {

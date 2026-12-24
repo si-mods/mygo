@@ -140,6 +140,10 @@ type window struct {
 	// keyboard when its host was minimized. capturing counts the
 	// CapturePage calls waiting on WebView2, which shows the page to them.
 	pageShown, refocus bool
+	lastBounds         rect
+	lastBoundsSet      bool
+	lastVis            bool
+	lastVisSet         bool
 	capturing          int
 	cursor             uintptr
 	saved              struct {
@@ -818,13 +822,11 @@ func (w *window) message(m uint32, wp, lp uintptr) (uintptr, bool) {
 		// WebView2 resumes as their controllers become visible again.
 		if !w.hidden {
 			w.unpark()
-		}
-		for _, v := range w.webViews {
-			if !w.hidden {
+			for _, v := range w.webViews {
 				v.parked = false
 			}
-			v.placeEmbedded()
 		}
+		w.reconcileEmbedded()
 		w.putIsVisible()
 		if inputRegionShown != nil {
 			inputRegionShown(w, wp != 0)
@@ -853,6 +855,9 @@ func (w *window) message(m uint32, wp, lp uintptr) (uintptr, bool) {
 		}
 		if w.active {
 			w.flyoutLeft = false
+			if len(w.webViews) > 0 && w.seen() {
+				w.reconcileEmbedded()
+			}
 		}
 		if w.caption != nil {
 			w.caption.activate(w.active || w.keepsActive())
@@ -908,6 +913,9 @@ func (w *window) message(m uint32, wp, lp uintptr) (uintptr, bool) {
 			r = w.placing
 		}
 		procSetWindowPos.Call(w.hwnd, 0, uintptr(r.Left), uintptr(r.Top), uintptr(r.Right-r.Left), uintptr(r.Bottom-r.Top), swpNoZOrder|swpNoActivate)
+		if len(w.webViews) > 0 {
+			w.reconcileEmbedded()
+		}
 		if badgeApply != nil && w.b.badge != "" {
 			badgeApply(w) // drawn at the new DPI
 		}
@@ -954,6 +962,14 @@ func (w *window) message(m uint32, wp, lp uintptr) (uintptr, bool) {
 		pos := (*windowPos)(native(lp))
 		if pos.Flags&swpShowWindow != 0 && w.surface != nil {
 			w.surface.showing()
+		}
+		// Shown or hidden by SetWindowPos, which sends no WM_SHOWWINDOW:
+		// hidden follows so embedded web views stay in sync with the host.
+		if f := pos.Flags & (swpShowWindow | swpHideWindow); f != 0 && len(w.webViews) > 0 {
+			if hidden := f == swpHideWindow; hidden != w.hidden {
+				w.hidden = hidden
+				w.reconcileEmbedded()
+			}
 		}
 		w.maximizeInWorkArea(pos)
 		w.keepSizeLimits(pos)
@@ -1062,6 +1078,9 @@ func (w *window) sized(kind uintptr) {
 	if (was == sizeMinimized) != (w.state == sizeMinimized) {
 		w.putIsVisible()
 		w.syncEmbeddedShown()
+	}
+	if len(w.webViews) > 0 {
+		w.reconcileEmbedded()
 	}
 	if w.surface != nil {
 		w.surface.tellOcclusion()

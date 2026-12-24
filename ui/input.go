@@ -618,6 +618,8 @@ func (e *engine) event(ev platform.SurfaceEvent) bool {
 			e.accessUrgent = true
 			e.tellAccess()
 		}
+	case platform.AccessibilityOff:
+		e.access, e.accessDirty, e.accessDue, e.accessUrgent, e.live = false, false, false, false, nil
 	case platform.AccessAction:
 		e.accessAction(ev)
 	case platform.SurfaceCommand, platform.SurfaceCommandEnabled:

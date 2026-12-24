@@ -1042,6 +1042,16 @@ func (t *Tester) UseScreenReader() {
 	t.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
 }
 
+// SetAccessibility tells the window assistive technology started or
+// stopped reading it, as the desktop does.
+func (t *Tester) SetAccessibility(on bool) {
+	kind := platform.AccessibilityOff
+	if on {
+		kind = platform.AccessibilityOn
+	}
+	t.send(platform.SurfaceEvent{Kind: kind})
+}
+
 // Announcements returns what the view asked screen readers to read out
 // (Context.Announce, a toast, the title of a page a Router shows), and
 // forgets it. Once UseScreenReader is on it returns what a screen reader

@@ -451,21 +451,23 @@ func TestWindowStateFitsDisplay(t *testing.T) {
 		saved    Rectangle
 		displays []platform.Display
 		want     platform.Rect
+		center   bool
 	}{
 		{
 			name:  "external display gone",
 			saved: Rectangle{-790, 266, 1296, 1410}, displays: []platform.Display{builtIn},
-			want: platform.Rect{X: -790, Y: 38, Width: 1296, Height: 1087},
+			want: platform.Rect{X: 0, Y: 38, Width: 1296, Height: 1087},
 		},
 		{
 			name:  "title bar under the menu bar",
-			saved: Rectangle{108, 30, 1543, 1095}, displays: []platform.Display{builtIn},
-			want: platform.Rect{X: 108, Y: 38, Width: 1543, Height: 1087},
+			saved: Rectangle{108, 30, 1543, 1080}, displays: []platform.Display{builtIn},
+			want: platform.Rect{X: 108, Y: 38, Width: 1543, Height: 1080},
 		},
 		{
 			name:  "wider and taller than the display",
 			saved: Rectangle{-300, 0, 2400, 1300}, displays: []platform.Display{builtIn},
-			want: platform.Rect{X: 0, Y: 38, Width: 1800, Height: 1087},
+			want:   platform.Rect{X: 0, Y: 0, Width: 1440, Height: 869},
+			center: true,
 		},
 		{
 			name:  "fits: stays where it was",
@@ -475,7 +477,7 @@ func TestWindowStateFitsDisplay(t *testing.T) {
 		{
 			name:  "left partly off a side",
 			saved: Rectangle{1500, 900, 800, 600}, displays: []platform.Display{builtIn},
-			want: platform.Rect{X: 1500, Y: 900, Width: 800, Height: 600},
+			want: platform.Rect{X: 1000, Y: 525, Width: 800, Height: 600},
 		},
 		{
 			name:  "on the larger display",
@@ -485,7 +487,7 @@ func TestWindowStateFitsDisplay(t *testing.T) {
 		{
 			name:  "fitted to the display with the most of it",
 			saved: Rectangle{1700, 10, 2000, 1500}, displays: []platform.Display{builtIn, right},
-			want: platform.Rect{X: 1700, Y: 25, Width: 2000, Height: 1415},
+			want: platform.Rect{X: 1800, Y: 25, Width: 2000, Height: 1415},
 		},
 	}
 	for _, tt := range tests {
@@ -493,12 +495,108 @@ func TestWindowStateFitsDisplay(t *testing.T) {
 			r := tt.saved
 			p := &platform.WindowOptions{Center: true}
 			restoreWindowStateFrom(WindowState{X: r.X, Y: r.Y, Width: r.Width, Height: r.Height, FullScreen: true}, p, &dipBackend{displays: tt.displays})
-			want := platform.WindowOptions{X: tt.want.X, Y: tt.want.Y, Width: tt.want.Width, Height: tt.want.Height, FullScreen: true}
+			want := platform.WindowOptions{X: tt.want.X, Y: tt.want.Y, Width: tt.want.Width, Height: tt.want.Height, Center: tt.center, FullScreen: true}
 			if !reflect.DeepEqual(*p, want) {
 				t.Errorf("restored options = %+v, want %+v", *p, want)
 			}
 		})
 	}
+}
+
+func TestPlaceRestoredAndNextWindowState(t *testing.T) {
+	laptop := platform.Display{ID: 1, Primary: true,
+		Bounds:   platform.Rect{Width: 1512, Height: 982},
+		WorkArea: platform.Rect{Y: 37, Width: 1512, Height: 875}}
+	external := platform.Display{ID: 2,
+		Bounds:   platform.Rect{X: -2560, Y: -200, Width: 2560, Height: 1440},
+		WorkArea: platform.Rect{X: -2560, Y: -175, Width: 2560, Height: 1415}}
+	def := Size{1200, 800}
+	inside := func(r Rectangle, wa platform.Rect) bool {
+		return r.X >= wa.X && r.Y >= wa.Y && r.X+r.Width <= wa.X+wa.Width && r.Y+r.Height <= wa.Y+wa.Height
+	}
+
+	t.Run("keeps normal bounds", func(t *testing.T) {
+		r := Rectangle{100, 80, 1200, 800}
+		if got := placeRestored(r, def, []platform.Display{laptop}); got != r {
+			t.Fatalf("got %v, want %v", got, r)
+		}
+	})
+
+	t.Run("full-screen or zoomed frame resets to default", func(t *testing.T) {
+		for _, r := range []Rectangle{
+			{0, 0, 1512, 982},
+			{0, 37, 1512, 875},
+			{-4, 30, 1600, 900},
+		} {
+			got := placeRestored(r, def, []platform.Display{laptop})
+			if got.Width != 1200 || got.Height != 787 {
+				t.Errorf("%v: got %v, want 1200x787 centered", r, got)
+			}
+			if !inside(got, laptop.WorkArea) || fillsWorkArea(got, laptop.WorkArea) {
+				t.Errorf("%v: got %v, not a normal window in %v", r, got, laptop.WorkArea)
+			}
+		}
+	})
+
+	t.Run("clamps strictly inside work area", func(t *testing.T) {
+		for _, r := range []Rectangle{
+			{200, 0, 1000, 700},
+			{200, 400, 1000, 700},
+			{1000, 100, 1000, 700},
+			{-300, 100, 1000, 700},
+			{100, 10, 1400, 1100},
+			{-100, -500, 1600, 600},
+		} {
+			got := placeRestored(r, def, []platform.Display{laptop})
+			if !inside(got, laptop.WorkArea) {
+				t.Errorf("%v: got %v, outside %v", r, got, laptop.WorkArea)
+			}
+		}
+		if got := placeRestored(Rectangle{200, 0, 1000, 700}, def, []platform.Display{laptop}); got != (Rectangle{200, 37, 1000, 700}) {
+			t.Errorf("got %v, want {200 37 1000 700}", got)
+		}
+	})
+
+	t.Run("multi-monitor unplug and straddling", func(t *testing.T) {
+		r := Rectangle{-2000, 100, 1300, 900}
+		got := placeRestored(r, def, []platform.Display{laptop})
+		if !inside(got, laptop.WorkArea) || got.Width != 1300 || got.Height != 875 {
+			t.Errorf("unplugged: got %v, want 1300x875 inside %v", got, laptop.WorkArea)
+		}
+		if got := placeRestored(r, def, []platform.Display{laptop, external}); got != r {
+			t.Errorf("external connected: got %v, want %v", got, r)
+		}
+		straddle := Rectangle{-1100, 700, 1200, 800}
+		got = placeRestored(straddle, def, []platform.Display{laptop, external})
+		if !inside(got, external.WorkArea) {
+			t.Errorf("straddling: got %v, outside %v", got, external.WorkArea)
+		}
+	})
+
+	t.Run("nextWindowState preserves normal bounds when filling work area", func(t *testing.T) {
+		ds := []platform.Display{laptop, external}
+		prev := WindowState{X: 100, Y: 80, Width: 1200, Height: 800, PixelX: 200, PixelY: 160, PixelWidth: 2400, PixelHeight: 1600}
+		if got := nextWindowState(prev, false, false, false, Rectangle{150, 90, 1100, 700}, ds); got.X != 150 || got.Y != 90 || got.Width != 1100 || got.Height != 700 || got.Maximized {
+			t.Errorf("normal update: got %+v", got)
+		}
+		for _, b := range []Rectangle{
+			{0, 0, 1512, 982},
+			{0, 37, 1512, 875},
+			{-2560, -200, 2560, 1440},
+		} {
+			got := nextWindowState(prev, false, false, false, b, ds)
+			if got.X != prev.X || got.Y != prev.Y || got.Width != prev.Width || got.Height != prev.Height ||
+				got.PixelX != prev.PixelX || got.PixelY != prev.PixelY || got.PixelWidth != prev.PixelWidth || got.PixelHeight != prev.PixelHeight {
+				t.Errorf("%v overwrote normal bounds: %+v", b, got)
+			}
+			if !got.Maximized || got.FullScreen {
+				t.Errorf("%v: got %+v, want Maximized=true", b, got)
+			}
+		}
+		if got := nextWindowState(WindowState{}, false, false, false, Rectangle{0, 0, 1512, 982}, ds); got.Width != 0 || got.Height != 0 {
+			t.Errorf("initial full-screen bounds: got %+v, want empty", got)
+		}
+	})
 }
 
 // TestWindowStatePixelCapture captures a window's DIPs and pixels
