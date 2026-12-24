@@ -10,7 +10,8 @@ import (
 // renderer redraws only there: a blinking caret, a ticking clock or a
 // button under the pointer redraws only itself.
 //
-// It compares the operations of two scenes from both ends, so a change in
+// It compares the operations of two scenes from both ends, and pairs those
+// between when some came or went (align), so a change in
 // the middle of the display list damages the boxes of the operations that
 // changed, clipped as they draw, where they drew before and where they
 // draw now. Glyphs whose pixels changed in an atlas, and images whose
@@ -47,18 +48,28 @@ type Differ struct {
 	// that does more than move it, or a clip reaching into rounded corners
 	// (see opBounds).
 	encloses, encloses2 []bool
-	pushes              []int
-	corners             ClipCorners
-	versions            []uint64
-	mask, color         atlasMark
-	damage              []image.Rectangle
-	clips               []image.Rectangle
+	// inside and inside2 are, for each op of the last scene and of the one
+	// Diff was given, the clip around it, that which it pops for an
+	// OpPopClip, and -1 for none.
+	inside, inside2 []int32
+	pushes          []int
+	corners         ClipCorners
+	versions        []uint64
+	// fxSeen holds the versions of images read by each OpEffect in the
+	// last scene, keyed by op index.
+	fxSeen      map[int][len(EffectOp{}.Images)]uint64
+	mask, color atlasMark
+	damage      []image.Rectangle
+	clips       []image.Rectangle
 	// pre and suf are how many ops the scenes Diff compared last share at
 	// their starts and ends, n and m how many each has (see Match); kept
 	// tells, for each op between, that it is the same as the last scene's
 	// in its place, when the scenes have as many (see Unchanged).
 	pre, suf, n, m int
 	kept           []bool
+	// match is, when they have different numbers of ops, the op of the last
+	// scene that each of the ones between those stands for, or -1 (align).
+	match []int32
 	// diffs and remembers count the calls of Diff and Remember (Counts).
 	diffs, remembers uint64
 
@@ -129,7 +140,7 @@ func (d *Differ) Diff(s *Scene) ([]image.Rectangle, bool) {
 	}
 	d.next = d.opBounds(s, d.next[:0])
 	d.pre, d.suf, d.n, d.m = 0, 0, 0, len(s.Ops)
-	d.kept = d.kept[:0]
+	d.kept, d.match = d.kept[:0], d.match[:0]
 	if !d.valid || s.Width != d.w || s.Height != d.h || s.Clear != d.clear || s.Text != d.text {
 		d.keptMode = false
 		return nil, false
@@ -165,7 +176,7 @@ func (d *Differ) Diff(s *Scene) ([]image.Rectangle, bool) {
 	d.damage = d.damage[:0]
 	if n == m {
 		for k := pre; k < n-suf; k++ {
-			kept := same(k, k)
+			kept := d.within(k, k) && same(k, k)
 			d.kept = append(d.kept, kept)
 			if !kept {
 				d.damage = addRect(d.damage, d.bounds[k])
@@ -173,14 +184,104 @@ func (d *Differ) Diff(s *Scene) ([]image.Rectangle, bool) {
 			}
 		}
 	} else {
-		for i := pre; i < n-suf; i++ {
+		d.align(same)
+	}
+	// An op the scenes share at their ends may have been in another clip.
+	for k := suf; k > 0; k-- {
+		if i, j := n-k, m-k; !d.within(i, j) {
 			d.damage = addRect(d.damage, d.bounds[i])
-		}
-		for j := pre; j < m-suf; j++ {
 			d.damage = addRect(d.damage, d.next[j])
 		}
 	}
 	return d.damage, true
+}
+
+// within reports whether op i of the last scene is in the clip that the
+// one around op j of the scene Diff was given stands for, or both are in
+// none.
+func (d *Differ) within(i, j int) bool {
+	if i < 0 || j < 0 || i >= len(d.inside) || j >= len(d.inside2) {
+		return false
+	}
+	a, b := d.inside[i], d.inside2[j]
+	if a < 0 || b < 0 {
+		return a == b
+	}
+	was, ok := d.Match(int(b))
+	return ok && was == int(a)
+}
+
+// Ops that come or go shift the ones after them. alignGap is how many ops
+// may have changed in one place for align to find where the scenes go on
+// alike, and alignTries how many pairs of ops it compares to, in all.
+const (
+	alignGap   = 48
+	alignTries = 8 << 10
+)
+
+// align pairs the ops between those the scenes share at their starts and
+// ends, in order, when there are more in one than in the other, and
+// damages where the ones without a pair draw. One op more in a sidebar
+// would otherwise damage all that is drawn after it, up to where another
+// changed: most of a window.
+//
+// The ops of a pair draw the same within clips that are pairs too, and
+// the pairs are in the same order in both scenes, so that a pixel none of
+// the others touch is drawn alike.
+func (d *Differ) align(same func(i, j int) bool) {
+	n, m := d.n-d.suf, d.m-d.suf
+	d.match = slices.Grow(d.match[:0], m-d.pre)[:m-d.pre]
+	for k := range d.match {
+		d.match[k] = -1
+	}
+	pair := func(i, j int) bool { return d.within(i, j) && same(i, j) }
+	i, j, tries := d.pre, d.pre, alignTries
+	// next moves i and j to the nearest pair after them. What only ends a
+	// clip is like every other end of one, and tells nothing.
+	next := func() bool {
+		for gap := 1; gap <= alignGap; gap++ {
+			for a := 0; a <= gap; a++ {
+				x, y := i+a, j+gap-a
+				if x >= n || y >= m || d.ops[x].Kind == OpPopClip {
+					continue
+				}
+				if tries--; tries < 0 {
+					return false
+				}
+				if pair(x, y) {
+					i, j = x, y
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for i < n && j < m {
+		if !pair(i, j) {
+			x, y := i, j
+			ok := next()
+			if !ok {
+				i, j = n, m
+			}
+			for ; x < i; x++ {
+				d.damage = addRect(d.damage, d.bounds[x])
+			}
+			for ; y < j; y++ {
+				d.damage = addRect(d.damage, d.next[y])
+			}
+			if !ok {
+				return
+			}
+		}
+		d.match[j-d.pre] = int32(i)
+		i, j = i+1, j+1
+	}
+	for ; i < n; i++ {
+		d.damage = addRect(d.damage, d.bounds[i])
+	}
+	for ; j < m; j++ {
+		d.damage = addRect(d.damage, d.next[j])
+	}
 }
 
 // Match returns the op of the last scene that op j of the scene Diff was
@@ -203,6 +304,8 @@ func (d *Differ) Match(j int) (int, bool) {
 		return j - d.m + d.n, true
 	case d.n == d.m && j < d.m:
 		return j, true
+	case d.n != d.m && j >= d.pre && j-d.pre < len(d.match) && d.match[j-d.pre] >= 0:
+		return int(d.match[j-d.pre]), true
 	}
 	return 0, false
 }
@@ -222,9 +325,12 @@ func (d *Differ) Unchanged(j int) (int, bool) {
 	case j < d.pre:
 		return j, true
 	case j >= d.m-d.suf && j < d.m:
-		return j - d.m + d.n, true
+		i := j - d.m + d.n
+		return i, d.within(i, j)
 	case d.n == d.m && j < d.m && j-d.pre < len(d.kept):
 		return j, d.kept[j-d.pre]
+	case d.n != d.m && j >= d.pre && j-d.pre < len(d.match) && d.match[j-d.pre] >= 0:
+		return int(d.match[j-d.pre]), true
 	}
 	return 0, false
 }
@@ -242,28 +348,39 @@ func (d *Differ) Counts() (diffs, remembers uint64) { return d.diffs, d.remember
 // draws, within the clips around it.
 func (d *Differ) Bounds() []image.Rectangle { return d.next }
 
-// AddBackdrops adds to damage, rectangles to redraw in s after Diff, the
-// effects of s that read their backdrops it meets, with those backdrops,
-// and returns it: an effect reads its backdrop after drawing the
-// operations before it within the area drawn, which must hold all of it
-// for the backdrop to hold none of what the frame drew before. So the
-// damage becomes rectangles apart from each other.
-func (d *Differ) AddBackdrops(s *Scene, damage []image.Rectangle) []image.Rectangle {
-	if len(s.Effects) == 0 || len(damage) == 0 {
+// BackdropRects returns the combined backdrop+op bounds for every backdrop
+// effect in s, using the current d.next bounds computed by Diff (before
+// Remember is called).
+func (d *Differ) BackdropRects(s *Scene) []image.Rectangle {
+	if len(s.Effects) == 0 {
+		return nil
+	}
+	var needs []image.Rectangle
+	for i := range s.Ops {
+		op := &s.Ops[i]
+		if op.Kind != OpEffect || int(op.Start) >= len(s.Effects) || i >= len(d.next) || d.next[i].Empty() {
+			continue
+		}
+		fx := &s.Effects[op.Start]
+		if fx.Effect == nil || !fx.Effect.Backdrop {
+			continue
+		}
+		need := s.BackdropOf(op.Transform.Bounds(op.Rect), fx.Blur, s.Width, s.Height).Area.Union(d.next[i])
+		needs = append(needs, need)
+	}
+	return needs
+}
+
+// ExpandBackdrops expands damage with any backdrop need rectangle it overlaps
+// (transitively) and merges overlapping rectangles so every affected backdrop
+// is redrawn cleanly while unaffected regions stay partial.
+func ExpandBackdrops(needs, damage []image.Rectangle) []image.Rectangle {
+	if len(needs) == 0 || len(damage) == 0 {
 		return damage
 	}
 	for changed := true; changed; {
 		changed = false
-		for i := range s.Ops {
-			op := &s.Ops[i]
-			if op.Kind != OpEffect || int(op.Start) >= len(s.Effects) || d.next[i].Empty() {
-				continue
-			}
-			fx := &s.Effects[op.Start]
-			if fx.Effect == nil || !fx.Effect.Backdrop {
-				continue
-			}
-			need := s.BackdropOf(op.Transform.Bounds(op.Rect), fx.Blur, s.Width, s.Height).Area.Union(d.next[i])
+		for _, need := range needs {
 			for _, r := range damage {
 				if r.Overlaps(need) && !need.In(r) {
 					damage = addRect(damage, need)
@@ -285,6 +402,19 @@ func (d *Differ) AddBackdrops(s *Scene, damage []image.Rectangle) []image.Rectan
 		}
 	}
 	return damage
+}
+
+// AddBackdrops adds to damage, rectangles to redraw in s after Diff, the
+// effects of s that read their backdrops it meets, with those backdrops,
+// and returns it: an effect reads its backdrop after drawing the
+// operations before it within the area drawn, which must hold all of it
+// for the backdrop to hold none of what the frame drew before. So the
+// damage becomes rectangles apart from each other.
+func (d *Differ) AddBackdrops(s *Scene, damage []image.Rectangle) []image.Rectangle {
+	if len(s.Effects) == 0 || len(damage) == 0 {
+		return damage
+	}
+	return ExpandBackdrops(d.BackdropRects(s), damage)
 }
 
 // same reports whether operation i of the last scene draws what operation
@@ -372,6 +502,9 @@ func (d *Differ) same(i int, s *Scene, j int, maskRects, colorRects []image.Rect
 		}
 		sa, sb := a.Start, b.Start
 		if sa < 0 || sb < 0 || int(sa) >= len(d.effects) || int(sb) >= len(s.Effects) || !d.effects[sa].Same(&s.Effects[sb]) {
+			return false
+		}
+		if !d.sameEffectImages(i, s.Effects[sb].Images) {
 			return false
 		}
 		x, y := d.effects[sa].Glyphs, s.Effects[sb].Glyphs
@@ -491,7 +624,13 @@ func (d *Differ) sameGlyphs(ga []Glyph, s *Scene, gb []Glyph, maskRects, colorRe
 	return true
 }
 
-// addRect adds a rectangle to damage, merged with one it touches.
+// maxRects is how many rectangles a frame's damage is told in.
+const maxRects = 8
+
+// addRect adds a rectangle to damage, merged with one it touches. Past
+// maxRects the two whose union takes in the least besides them merge. One
+// rectangle around them all would redraw most of a window for nine small
+// animations spread across it.
 func addRect(damage []image.Rectangle, b image.Rectangle) []image.Rectangle {
 	if b.Empty() {
 		return damage
@@ -503,15 +642,32 @@ func addRect(damage []image.Rectangle, b image.Rectangle) []image.Rectangle {
 		}
 	}
 	damage = append(damage, b)
-	if len(damage) > 8 {
-		u := damage[0]
-		for _, d := range damage[1:] {
-			u = u.Union(d)
-		}
-		damage = append(damage[:0], u)
+	if len(damage) <= maxRects {
+		return damage
 	}
-	return damage
+	all, sum := damage[0], area(damage[0])
+	for _, d := range damage[1:] {
+		all, sum = all.Union(d), sum+area(d)
+	}
+	if 2*sum > area(all) {
+		// Most of what is around them changed, as when a page scrolls.
+		return append(damage[:0], all)
+	}
+	mi, mj, least := 0, 1, math.MaxInt
+	for i, d := range damage {
+		for j := i + 1; j < len(damage); j++ {
+			if waste := area(d.Union(damage[j])) - area(d) - area(damage[j]); waste < least {
+				mi, mj, least = i, j, waste
+			}
+		}
+	}
+	damage[mi] = damage[mi].Union(damage[mj])
+	damage[mj] = damage[len(damage)-1]
+	return damage[:len(damage)-1]
 }
+
+// area returns how many pixels r holds.
+func area(r image.Rectangle) int { return r.Dx() * r.Dy() }
 
 // opBounds appends where each operation of s draws, within the clips
 // around it.
@@ -522,6 +678,7 @@ func (d *Differ) opBounds(s *Scene, out []image.Rectangle) []image.Rectangle {
 	nOps := len(s.Ops)
 	d.encloses2 = slices.Grow(d.encloses2[:0], nOps)[:nOps]
 	clear(d.encloses2)
+	d.inside2 = d.inside2[:0]
 	d.rawNext = slices.Grow(d.rawNext[:0], nOps)
 	out = slices.Grow(out, nOps)
 	dReach := d.Reach
@@ -533,6 +690,11 @@ func (d *Differ) opBounds(s *Scene, out []image.Rectangle) []image.Rectangle {
 	}
 	for i := range s.Ops {
 		op := &s.Ops[i]
+		in := int32(-1)
+		if n := len(d.pushes); n > 0 {
+			in = int32(d.pushes[n-1])
+		}
+		d.inside2 = append(d.inside2, in)
 		var b image.Rectangle
 		corners := false
 		switch op.Kind {
@@ -751,10 +913,24 @@ func (d *Differ) keptSame(s *Scene, j, i int, maskRects, colorRects []image.Rect
 			return false
 		}
 	case OpEffect:
-		if len(maskRects)+len(colorRects) > 0 && int(op.Start) < len(s.Effects) {
-			if g := s.Effects[op.Start].Glyphs; g[1] > g[0] && !glyphsUntouched(s.Glyphs[g[0]:g[1]], maskRects, colorRects) {
+		if op.Start >= 0 && int(op.Start) < len(s.Effects) {
+			fx := &s.Effects[op.Start]
+			if !d.sameEffectImages(i, fx.Images) {
 				return false
 			}
+			if len(maskRects)+len(colorRects) > 0 && fx.Glyphs[1] > fx.Glyphs[0] && !glyphsUntouched(s.Glyphs[fx.Glyphs[0]:fx.Glyphs[1]], maskRects, colorRects) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (d *Differ) sameEffectImages(i int, images [len(EffectOp{}.Images)]*Image) bool {
+	prev, hasPrev := d.fxSeen[i]
+	for k, img := range images {
+		if img != nil && (!hasPrev || img.Version() != prev[k]) {
+			return false
 		}
 	}
 	return true
@@ -815,6 +991,7 @@ func (d *Differ) Remember(s *Scene) {
 		d.glyphs, d.stops, d.wide, d.words = d.glyphs[:0], d.stops[:0], d.wide[:0], d.words[:0]
 		d.bounds, d.next = d.next, d.bounds
 		d.encloses, d.encloses2 = d.encloses2, d.encloses
+		d.inside, d.inside2 = d.inside2, d.inside
 		d.rememberVersions(s)
 		d.mask.set(s.MaskAtlas)
 		d.color.set(s.ColorAtlas)
@@ -857,20 +1034,40 @@ func (d *Differ) Remember(s *Scene) {
 	}
 	d.bounds, d.next = d.next, d.bounds
 	d.encloses, d.encloses2 = d.encloses2, d.encloses
+	d.inside, d.inside2 = d.inside2, d.inside
 	d.rememberVersions(s)
 	d.mask.set(s.MaskAtlas)
 	d.color.set(s.ColorAtlas)
 }
 
-// rememberVersions keeps the versions of the images of the ops of s.
+// rememberVersions keeps the versions of the images of the ops of s,
+// including images read by its effects.
 func (d *Differ) rememberVersions(s *Scene) {
 	d.versions = d.versions[:0]
+	clear(d.fxSeen)
 	for i := range s.Ops {
+		op := &s.Ops[i]
 		v := uint64(0)
-		if img := s.Ops[i].Image; img != nil {
+		if img := op.Image; img != nil {
 			v = img.Version()
 		}
 		d.versions = append(d.versions, v)
+		if op.Kind == OpEffect && op.Start >= 0 && int(op.Start) < len(s.Effects) {
+			var vs [len(EffectOp{}.Images)]uint64
+			any := false
+			for k, img := range s.Effects[op.Start].Images {
+				if img != nil {
+					vs[k] = img.Version()
+					any = true
+				}
+			}
+			if any {
+				if d.fxSeen == nil {
+					d.fxSeen = map[int][len(EffectOp{}.Images)]uint64{}
+				}
+				d.fxSeen[i] = vs
+			}
+		}
 	}
 }
 
