@@ -169,11 +169,13 @@ func (p *presenter) stop() {
 // content may build anew meanwhile (a capture).
 type pendingFrame struct {
 	cb id
-	// size and clear are the scene's, and whole tells that its effects
-	// read their backdrops, which drawing in part would add to the area
-	// drawn: it is drawn whole.
-	size  scene.Scene
-	whole bool
+	// size and clear are the scene's, and backdrops what each of its
+	// effects that read their backdrops needs drawn with it
+	// (scene.Differ.BackdropRects), taken before the differ remembers the
+	// scene: the part drawn grows by those it meets alone
+	// (scene.ExpandBackdrops), as a frame drawn at once does (partOf).
+	size      scene.Scene
+	backdrops []image.Rectangle
 }
 
 // SetPost gives the renderer post, which runs a function on the main
@@ -221,7 +223,7 @@ func (r *Renderer) stash(s *scene.Scene, damage []image.Rectangle, known bool) e
 	if !noPartial {
 		r.ages.Add(damage, !known)
 	}
-	r.pending = pendingFrame{cb: send(cb, "retain"), whole: len(s.Effects) > 0}
+	r.pending = pendingFrame{cb: send(cb, "retain"), backdrops: r.diff.BackdropRects(s)}
 	r.pending.size.Width, r.pending.size.Height, r.pending.size.Clear = s.Width, s.Height, s.Clear
 	r.diff.Remember(s)
 	r.pipelines.Remember()
@@ -248,12 +250,7 @@ func (r *Renderer) finishPending(prefetch bool) error {
 		release(&p.cb)
 		return nil
 	}
-	tex := send(drawable, "texture")
-	backdrops := func(d []image.Rectangle) []image.Rectangle { return d }
-	if p.whole {
-		backdrops = nil
-	}
-	if err := r.drawBuilt(p.cb, &p.size, tex, &r.drawState, r.partIn(p.size.Width, p.size.Height, tex, backdrops)); err != nil {
+	if err := r.drawPending(&p, send(drawable, "texture")); err != nil {
 		r.forgetFrames()
 		release(&p.cb)
 		return err
@@ -269,6 +266,14 @@ func (r *Renderer) finishPending(prefetch bool) error {
 	r.armTrim()
 	r.sweepIfDue()
 	return nil
+}
+
+// drawPending draws the frame p, built by stash, into tex: the part of it
+// that changed since tex was drawn, grown by the backdrops of the effects
+// that part meets, or all of it.
+func (r *Renderer) drawPending(p *pendingFrame, tex id) error {
+	backdrops := func(d []image.Rectangle) []image.Rectangle { return scene.ExpandBackdrops(p.backdrops, d) }
+	return r.drawBuilt(p.cb, &p.size, tex, &r.drawState, r.partIn(p.size.Width, p.size.Height, tex, backdrops))
 }
 
 // dropPending drops the frame pending, committing what it drew before its
