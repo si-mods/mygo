@@ -39,9 +39,21 @@ func TestShouldReleaseAccess(t *testing.T) {
 	}
 }
 
+// idleClock replaces the clock the idle timeout reads with one that only
+// the function returned advances.
+func idleClock(t *testing.T) (advance func(time.Duration)) {
+	t.Helper()
+	now := time.Unix(1_700_000_000, 0)
+	saved := accessNow
+	accessNow = func() time.Time { return now }
+	t.Cleanup(func() { accessNow = saved })
+	return func(d time.Duration) { now = now.Add(d) }
+}
+
 func TestUIAAccessIdleRelease(t *testing.T) {
 	savedListening := listening
 	t.Cleanup(func() { listening = savedListening })
+	advance := idleClock(t)
 
 	var events []platform.SurfaceEventKind
 	w := &window{
@@ -54,11 +66,12 @@ func TestUIAAccessIdleRelease(t *testing.T) {
 		s:         s,
 		nodes:     map[uint64]*uiaElement{},
 		active:    true,
-		lastQuery: time.Now().Add(-(accessIdleTimeout + time.Second)),
+		lastQuery: accessNow(),
 	}
 	tr.root = newUIAElement(tr)
 	tr.root.root = true
 	s.access = tr
+	advance(accessIdleTimeout + time.Second)
 
 	// Active UIA client listening keeps the latch on even if lastQuery is old.
 	listening = func() bool { return true }
@@ -159,6 +172,8 @@ func TestUIAElementQueryKeepsLatch(t *testing.T) {
 	listening = func() bool { return false }
 	t.Cleanup(func() { listening = savedListening })
 
+	advance := idleClock(t)
+
 	c := &accessContent{tree: buttonTree(false)}
 	s := &surface{w: &window{h: c}}
 	c.s = s
@@ -171,7 +186,7 @@ func TestUIAElementQueryKeepsLatch(t *testing.T) {
 	}
 
 	// Long after the WM_GETOBJECT, the client polls the button.
-	tr.lastQuery = time.Now().Add(-(accessIdleTimeout + time.Second))
+	advance(accessIdleTimeout + time.Second)
 	if _, hr := queryEnabled(button); hr != sOK {
 		t.Fatalf("GetPropertyValue: %#x", hr)
 	}
@@ -190,6 +205,8 @@ func TestUIAElementQueryReopensLatch(t *testing.T) {
 	listening = func() bool { return false }
 	t.Cleanup(func() { listening = savedListening })
 
+	advance := idleClock(t)
+
 	c := &accessContent{tree: buttonTree(false)}
 	s := &surface{w: &window{h: c}}
 	c.s = s
@@ -199,7 +216,7 @@ func TestUIAElementQueryReopensLatch(t *testing.T) {
 	button := tr.nodes[2]
 
 	// Nobody asks for longer than the timeout: the next frame releases.
-	tr.lastQuery = time.Now().Add(-(accessIdleTimeout + time.Second))
+	advance(accessIdleTimeout + time.Second)
 	c.frame()
 	if tr.active || c.access {
 		t.Fatal("the idle latch was not released")
@@ -228,16 +245,134 @@ func TestUIAElementQueryReopensLatch(t *testing.T) {
 // The events update raises can call back into the provider: those calls
 // are the provider's own, not a client's, and do not keep the latch.
 func TestUIAOwnNotificationsAreNoQuery(t *testing.T) {
+	advance := idleClock(t)
 	tr := newTestTree(t, false)
 	c := &accessContent{}
 	tr.s = &surface{w: &window{h: c}}
 	tr.update(buttonTree(false))
-	stale := time.Now().Add(-(accessIdleTimeout + time.Second))
+	stale := accessNow()
+	advance(accessIdleTimeout + time.Second)
 	tr.active, tr.lastQuery, tr.updating = true, stale, true
 	if _, hr := queryEnabled(tr.nodes[2]); hr != sOK {
 		t.Fatalf("GetPropertyValue: %#x", hr)
 	}
 	if !tr.lastQuery.Equal(stale) {
 		t.Fatal("a call made while the tree was telling its changes counted as a client's query")
+	}
+}
+
+func fieldTree(value string) *platform.AccessTree {
+	return &platform.AccessTree{Nodes: []platform.AccessNode{
+		{ID: 1, Parent: -1, Role: platform.RoleGroup},
+		{ID: 2, Parent: 0, Role: platform.RoleTextField, Label: "Message", Value: value},
+	}}
+}
+
+// ITextRangeProvider's methods, after IUnknown's three.
+const (
+	rangeCompare = 3 + 1
+	rangeGetText = 3 + 9
+)
+
+// rangeText asks a text range for its whole text over its COM interface,
+// as a client that kept the range does: ITextRangeProvider::GetText.
+func rangeText(t *testing.T, r *textRange) string {
+	t.Helper()
+	var b uintptr
+	if hr, _, _ := syscall.SyscallN(textRangeVtbl[rangeGetText], r.ptr(), ^uintptr(0), uintptr(unsafe.Pointer(&b))); hr != sOK {
+		t.Fatalf("GetText: %#x", hr)
+	}
+	defer procSysFreeString.Call(b)
+	return bstrString(b)
+}
+
+// rangeSame asks a text range whether it is another: Compare, which
+// reads nothing of the element.
+func rangeSame(t *testing.T, r, o *textRange) bool {
+	t.Helper()
+	var same int32
+	if hr, _, _ := syscall.SyscallN(textRangeVtbl[rangeCompare], r.ptr(), o.ptr(), uintptr(unsafe.Pointer(&same))); hr != sOK {
+		t.Fatalf("Compare: %#x", hr)
+	}
+	return same != 0
+}
+
+// keptRange returns a surface whose content shows a text field holding
+// value, asked about once, and a range of the field's whole text that a
+// client keeps.
+func keptRange(t *testing.T, value string) (c *accessContent, tr *uiaTree, r *textRange, advance func(time.Duration)) {
+	t.Helper()
+	uiaOnce.Do(initUIA)
+	savedListening := listening
+	listening = func() bool { return false }
+	t.Cleanup(func() { listening = savedListening })
+	advance = idleClock(t)
+
+	c = &accessContent{tree: fieldTree(value)}
+	s := &surface{w: &window{h: c}}
+	c.s = s
+	s.accessRoot() // the client's WM_GETOBJECT
+	t.Cleanup(s.destroyAccess)
+	tr = s.access
+	field := tr.nodes[2]
+	if field == nil {
+		t.Fatal("the content did not tell its tree when first asked")
+	}
+	r = newTextRange(field, 0, len([]rune(value)))
+	t.Cleanup(func() { r.release() })
+	return c, tr, r, advance
+}
+
+// A client that got a text range once and polls it, asking neither the
+// window nor the element again and listening for no event, is a client
+// still: the calls of the range keep the latch past the idle timeout,
+// those that read nothing of the text as well.
+func TestUIATextRangeQueryKeepsLatch(t *testing.T) {
+	for _, call := range []struct {
+		name string
+		ask  func(t *testing.T, r *textRange)
+	}{
+		{"GetText", func(t *testing.T, r *textRange) { rangeText(t, r) }},
+		{"Compare", func(t *testing.T, r *textRange) { rangeSame(t, r, r) }},
+	} {
+		t.Run(call.name, func(t *testing.T) {
+			c, tr, r, advance := keptRange(t, "old")
+			advance(accessIdleTimeout + time.Second)
+			call.ask(t, r)
+			c.frame()
+			if !tr.active || slices.Contains(c.events, platform.AccessibilityOff) {
+				t.Fatalf("the latch was released though a client had just asked a text range: events %v", c.events)
+			}
+		})
+	}
+}
+
+// The first call of a kept text range after the latch was released has
+// the content describe its frames again, and reads the text as it is
+// now rather than as it was when the latch went.
+func TestUIATextRangeQueryReopensLatch(t *testing.T) {
+	c, tr, r, advance := keptRange(t, "old")
+	if got := rangeText(t, r); got != "old" {
+		t.Fatalf("the range read %q before anything changed", got)
+	}
+
+	advance(accessIdleTimeout + time.Second)
+	c.frame()
+	if tr.active || c.access {
+		t.Fatal("the idle latch was not released")
+	}
+	// The user types meanwhile, which no frame tells any more.
+	c.tree = fieldTree("new")
+	c.frame()
+
+	if got := rangeText(t, r); got != "new" {
+		t.Fatalf("the range read %q, the text as it was before the latch was released", got)
+	}
+	if !tr.active || !c.access {
+		t.Fatalf("a text range's query did not reopen the latch: events %v", c.events)
+	}
+	c.frame()
+	if !tr.active {
+		t.Fatal("the latch reopened was released by the next frame")
 	}
 }

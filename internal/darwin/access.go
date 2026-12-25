@@ -678,7 +678,10 @@ var voiceOverEnabled = func() bool {
 
 // shouldReleaseAccess reports whether a surface describing its frames
 // (on) stops: nothing asked since last for longer than accessIdleTimeout,
-// and VoiceOver is off.
+// and VoiceOver is off. VoiceOver is the one reader of changes the
+// backend knows of: AppKit does not tell which clients observe its
+// notifications (AXObserver), so another one that waits for them
+// without asking again gets none after the release until it asks.
 func shouldReleaseAccess(on bool, last, now time.Time, voiceOver bool) bool {
 	return on && !last.IsZero() && now.Sub(last) > accessIdleTimeout && !voiceOver
 }
@@ -706,7 +709,9 @@ func (s *surface) UpdateAccessibility(tree *platform.AccessTree) {
 	if tree == nil || s.w.closed || s.accessDead {
 		return
 	}
-	if last := accessLast.Load(); last != 0 && !s.updating && shouldReleaseAccess(s.accessOn, time.Unix(0, last), accessNow(), voiceOverEnabled()) {
+	if last := accessLast.Load(); last != 0 && !s.updating && shouldReleaseAccess(s.accessOn, time.Unix(0, last), accessNow(), false) && !voiceOverEnabled() {
+		// VoiceOver is asked about only once the timeout has passed, not
+		// by every frame described before it.
 		// The elements stay as the last tree told them, for what still
 		// holds them: the next query has the content tell its tree at
 		// once (accessRequested). No surface starts on its first frame

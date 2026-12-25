@@ -3529,10 +3529,16 @@ closed window is retained.
   seconds and nobody reads what changes (no client of UI Automation
   listens on Windows, VoiceOver is off on macOS), the backend sends
   `AccessibilityOff` under `UpdateAccessibility` and the engine stops
-  describing its frames. A query of the window or of an element a client
-  kept counts, and the first one after starts it again, the last frame's
-  tree told at once; the calls the backend's own notifications cause do
-  not. Linux and phones never stop. The walk takes each subtree nothing
+  describing its frames. A query of the window, of an element a client
+  kept or, on Windows, of a text range it kept counts, and the first one
+  after starts it again, the last frame's tree told at once; the calls
+  the backend's own notifications cause do not. macOS knows of VoiceOver
+  alone: AppKit does not tell which clients observe its notifications,
+  so Switch Control, Voice Control or a tool of its own that waits for
+  them without asking again gets none from 15 seconds after its last
+  query until it asks, and AppKit answers most attributes of an element
+  a client kept without asking the backend, which is no query either.
+  Linux and phones never stop. The walk takes each subtree nothing
   changed in from the tree told last (`ui/access_reuse.go`): nodes marked
   anything, and those holding them, are described again, as are subtrees
   entered otherwise, showing elsewhere, holding the focus, under a node

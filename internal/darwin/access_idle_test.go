@@ -201,3 +201,24 @@ func TestAccessElementQuery(t *testing.T) {
 		t.Fatal("an element's query did not start the frames describing themselves again")
 	}
 }
+
+// VoiceOver is asked about once the timeout has passed, not by every
+// frame described before it.
+func TestAccessIdleAsksVoiceOverOnlyWhenIdle(t *testing.T) {
+	s, c, advance, _ := idleFixture(t)
+	asked := 0
+	voiceOverEnabled = func() bool { asked++; return true }
+	s.accessRequested()
+	for range 3 {
+		advance(time.Second)
+		c.frame()
+	}
+	if asked != 0 {
+		t.Fatalf("VoiceOver was asked about %d times by frames within the idle timeout", asked)
+	}
+	advance(accessIdleTimeout)
+	c.frame()
+	if asked == 0 || !c.access {
+		t.Fatalf("past the timeout VoiceOver was asked about %d times, still describing %v", asked, c.access)
+	}
+}

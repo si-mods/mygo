@@ -463,11 +463,21 @@ func initTextRanges() {
 	cb := syscall.NewCallback
 	live := func(this uintptr) (*textRange, uintptr) {
 		r := rangeOf(this)
-		if r.e.dead {
+		// A client that kept a range asks it, neither its element nor
+		// the window: a query as theirs are (queried), answered from the
+		// text as it is now.
+		if !r.e.queried() {
 			return nil, uiaElementNotAvailable
 		}
 		r.clamp()
 		return r, sOK
+	}
+	// asked is live for the methods that answer whatever became of the
+	// range's element.
+	asked := func(this uintptr) *textRange {
+		r := rangeOf(this)
+		r.e.queried()
+		return r
 	}
 	other := func(p uintptr) *textRange {
 		if p == 0 {
@@ -500,16 +510,16 @@ func initTextRanges() {
 		cb(func(this uintptr) uintptr { r := rangeOf(this); r.refs++; return uintptr(r.refs) }),
 		cb(func(this uintptr) uintptr { return uintptr(rangeOf(this).release()) }),
 		cb(func(this, p uintptr) uintptr { // Clone
-			r := rangeOf(this)
+			r := asked(this)
 			return outRange(p, newTextRange(r.e, r.start, r.end))
 		}),
 		cb(func(this, q, p uintptr) uintptr { // Compare
-			r, o := rangeOf(this), other(q)
+			r, o := asked(this), other(q)
 			setBool(p, o != nil && o.e == r.e && o.start == r.start && o.end == r.end)
 			return sOK
 		}),
 		cb(func(this, ep, q, qep, p uintptr) uintptr { // CompareEndpoints
-			r, o := rangeOf(this), other(q)
+			r, o := asked(this), other(q)
 			if o == nil {
 				return eInvalidArg
 			}
@@ -614,7 +624,7 @@ func initTextRanges() {
 			return sOK
 		}),
 		cb(func(this, p uintptr) uintptr { // GetEnclosingElement
-			return out(p, rangeOf(this).e, ifaceSimple)
+			return out(p, asked(this).e, ifaceSimple)
 		}),
 		cb(func(this, maxLength, p uintptr) uintptr { // GetText
 			r, hr := live(this)
@@ -678,7 +688,7 @@ func initTextRanges() {
 			return sOK
 		}),
 		cb(func(this, ep, q, qep uintptr) uintptr { // MoveEndpointByRange
-			r, o := rangeOf(this), other(q)
+			r, o := asked(this), other(q)
 			if o == nil {
 				return eInvalidArg
 			}
@@ -707,6 +717,7 @@ func initTextRanges() {
 			return r.e.act(platform.AccessScrollIntoView, "")
 		}),
 		cb(func(this, p uintptr) uintptr { // GetChildren
+			asked(this)
 			arr, _, _ := procSafeArrayCreateVector.Call(vtUnknown, 0, 0)
 			*(*uintptr)(native(p)) = arr
 			return sOK

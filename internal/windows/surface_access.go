@@ -445,6 +445,9 @@ func boolVariant(v bool) variant {
 // animation frame.
 const accessIdleTimeout = 15 * time.Second
 
+// accessNow is the clock the idle timeout reads; tests replace it.
+var accessNow = time.Now
+
 // shouldReleaseAccess reports whether an active UIA latch has been idle
 // past accessIdleTimeout with no listening UIA clients.
 func shouldReleaseAccess(active bool, lastQuery, now time.Time, hasClients bool) bool {
@@ -462,7 +465,7 @@ func (s *surface) accessRoot() *uiaElement {
 		t.root.root = true
 		s.access = t
 	}
-	t.lastQuery = time.Now()
+	t.lastQuery = accessNow()
 	if !t.active || len(t.order) == 0 {
 		t.active = true
 		t.quiet = true
@@ -494,7 +497,7 @@ func (s *surface) UpdateAccessibility(tree *platform.AccessTree) {
 	if t == nil || tree == nil {
 		return
 	}
-	if shouldReleaseAccess(t.active, t.lastQuery, time.Now(), listening()) {
+	if shouldReleaseAccess(t.active, t.lastQuery, accessNow(), listening()) {
 		t.active = false
 		s.send(platform.SurfaceEvent{Kind: platform.AccessibilityOff})
 		return
@@ -505,7 +508,8 @@ func (s *surface) UpdateAccessibility(tree *platform.AccessTree) {
 }
 
 // queried records that a client of UI Automation called the provider of
-// e, and reports whether e is still in the tree. A client that keeps a
+// e, or a text range of it (ITextRangeProvider), and reports whether e
+// is still in the tree. A client that keeps a
 // provider and asks it again over COM sends no new WM_GETOBJECT: its
 // calls keep the latch as accessRoot's do, and the first one after the
 // latch was released has the content describe its frames again, the
@@ -518,7 +522,7 @@ func (e *uiaElement) queried() bool {
 	if t == nil || t.updating {
 		return true
 	}
-	t.lastQuery = time.Now()
+	t.lastQuery = accessNow()
 	if !t.active && t.s != nil && !t.s.w.closed {
 		t.active = true
 		t.quiet = true
