@@ -139,7 +139,7 @@ func textProviderMethods() []uintptr {
 	cb := syscall.NewCallback
 	live := func(this uintptr) (*uiaElement, uintptr) {
 		e := uiaOf(this)
-		if e.dead {
+		if !e.queried() {
 			return nil, uiaElementNotAvailable
 		}
 		return e, sOK

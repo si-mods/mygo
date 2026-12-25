@@ -651,7 +651,7 @@ func (s *surface) FrameNow() {
 // more: deferred holds only while the last frame sent was left.
 func (s *surface) frameNow(paced bool) {
 	if accessActive.Load() && !s.accessOn {
-		s.accessRequested()
+		s.accessStart()
 	}
 	s.resized = false
 	s.framePass = caPass

@@ -42,7 +42,8 @@ func accessFixture(t *testing.T) *surface {
 	load()
 	accessClassTestOnce.Do(registerAccessClass)
 	b := &Backend{byAccess: map[id]*accessElement{}}
-	s := &surface{w: &window{b: b}}
+	// The handler takes what an element asked about sends (accessRequested).
+	s := &surface{w: &window{b: b, h: &recordHandler{}}}
 	withPool(func() { s.view = send(send(class("NSView"), "alloc"), "init") })
 	previous := theBackend
 	theBackend = b

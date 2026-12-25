@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unicode/utf16"
 
 	"github.com/ebitengine/purego"
@@ -65,7 +66,12 @@ var (
 	// accessActive records that assistive technology has queried any surface
 	// in this process, so secondary windows enable accessibility on their
 	// first frame instead of returning an empty AX tree on first query.
-	accessActive   atomic.Bool
+	accessActive atomic.Bool
+	// accessLast is when assistive technology last asked about a surface
+	// or one of its elements, as accessNow's nanoseconds, or 0 before any
+	// did: of the process, as accessActive is, so that the windows it
+	// has describing their frames stop together.
+	accessLast     atomic.Int64
 	postAccessNote uintptr // NSAccessibilityPostNotification
 	// postAccessInfo is NSAccessibilityPostNotificationWithUserInfo.
 	postAccessInfo uintptr
@@ -649,10 +655,47 @@ func (el *accessElement) apply(n platform.AccessNode, fresh bool) (valueChanged 
 	return valueChanged
 }
 
+// accessIdleTimeout is how long after the last query of assistive
+// technology the surfaces stop describing their frames while VoiceOver is
+// off. A window manager, an input method or a clipboard tool asks about a
+// window once, which otherwise had every frame after it build its tree
+// and compare it with the last for as long as the window lived.
+const accessIdleTimeout = 15 * time.Second
+
+// accessNow is the clock the idle timeout reads; tests replace it.
+var accessNow = time.Now
+
+// voiceOverEnabled reports whether VoiceOver is on, which reads what
+// changes without asking again: the surfaces keep describing their frames
+// for it however long ago it asked. Tests replace it.
+var voiceOverEnabled = func() bool {
+	ws := send(class("NSWorkspace"), "sharedWorkspace")
+	if ws == 0 || !sendBool(ws, "respondsToSelector:", uintptr(sel("isVoiceOverEnabled"))) {
+		return false
+	}
+	return sendBool(ws, "isVoiceOverEnabled")
+}
+
+// shouldReleaseAccess reports whether a surface describing its frames
+// (on) stops: nothing asked since last for longer than accessIdleTimeout,
+// and VoiceOver is off.
+func shouldReleaseAccess(on bool, last, now time.Time, voiceOver bool) bool {
+	return on && !last.IsZero() && now.Sub(last) > accessIdleTimeout && !voiceOver
+}
+
 // accessRequested starts the content describing its frames, the first
-// time AppKit asks about the surface.
+// time AppKit asks about the surface, and again once it stopped as nobody
+// asked (UpdateAccessibility); every query keeps it going.
 func (s *surface) accessRequested() {
+	accessLast.Store(accessNow().UnixNano())
 	accessActive.Store(true)
+	s.accessStart()
+}
+
+// accessStart starts the content describing its frames, without a query
+// of the surface: as another surface of the process was asked about
+// (frameNow), which is no reason to keep describing them later.
+func (s *surface) accessStart() {
 	if !s.accessOn {
 		s.accessOn = true
 		s.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
@@ -661,6 +704,16 @@ func (s *surface) accessRequested() {
 
 func (s *surface) UpdateAccessibility(tree *platform.AccessTree) {
 	if tree == nil || s.w.closed || s.accessDead {
+		return
+	}
+	if last := accessLast.Load(); last != 0 && !s.updating && shouldReleaseAccess(s.accessOn, time.Unix(0, last), accessNow(), voiceOverEnabled()) {
+		// The elements stay as the last tree told them, for what still
+		// holds them: the next query has the content tell its tree at
+		// once (accessRequested). No surface starts on its first frame
+		// meanwhile (accessActive).
+		s.accessOn = false
+		accessActive.Store(false)
+		s.send(platform.SurfaceEvent{Kind: platform.AccessibilityOff})
 		return
 	}
 	// AppKit may synchronously reenter through an accessibility notification.
@@ -1134,6 +1187,16 @@ func (b *Backend) accessElementOf(obj id) *accessElement {
 	el := b.byAccess[obj]
 	if el == nil || el.s.w.closed {
 		return nil
+	}
+	// AppKit asks the element for what it does not hold itself, for a
+	// client that kept the element and never asks the view again: a
+	// query as the view's are, but for those the setters of an update
+	// cause. The tree it has told anew may hold the element no more.
+	if s := el.s; !s.updating && !s.accessDead {
+		s.accessRequested()
+		if b.byAccess[obj] != el || s.w.closed {
+			return nil
+		}
 	}
 	return el
 }
