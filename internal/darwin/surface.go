@@ -650,8 +650,14 @@ func (s *surface) FrameNow() {
 // draws what the one left would have, and the content draws that one no
 // more: deferred holds only while the last frame sent was left.
 func (s *surface) frameNow(paced bool) {
-	if accessActive.Load() && !s.accessOn {
-		s.accessStart()
+	if !s.accessOn {
+		if accessActive.Load() {
+			s.accessStart()
+		} else if accessReleased.Load() && accessClients() {
+			// A client that came after the release may observe the app or
+			// the window alone, and ask nothing of the surface.
+			s.accessRequested()
+		}
 	}
 	s.resized = false
 	s.framePass = caPass

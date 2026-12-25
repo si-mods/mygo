@@ -4,34 +4,12 @@ package darwin
 
 import (
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/internal/platform"
 )
-
-func TestShouldReleaseAccess(t *testing.T) {
-	now := time.Unix(1_700_000_000, 0)
-	stale := now.Add(-(accessIdleTimeout + time.Millisecond))
-	for _, c := range []struct {
-		name      string
-		on        bool
-		last      time.Time
-		voiceOver bool
-		want      bool
-	}{
-		{"not describing", false, stale, false, false},
-		{"never asked", true, time.Time{}, false, false},
-		{"asked a second ago", true, now.Add(-time.Second), false, false},
-		{"asked the timeout ago", true, now.Add(-accessIdleTimeout), false, false},
-		{"VoiceOver on", true, stale, true, false},
-		{"idle with VoiceOver off", true, stale, false, true},
-	} {
-		if got := shouldReleaseAccess(c.on, c.last, now, c.voiceOver); got != c.want {
-			t.Errorf("%s: shouldReleaseAccess = %v, want %v", c.name, got, c.want)
-		}
-	}
-}
 
 // accessContent answers a surface's events as the content does: it tells
 // its tree at once when asked to describe its frames, and stops when told
@@ -73,30 +51,32 @@ func (c *accessContent) count(kind platform.SurfaceEventKind) (n int) {
 }
 
 // idleFixture returns a surface with its content and a clock to advance,
-// with VoiceOver as *voiceOver tells, and nothing asked yet.
-func idleFixture(t *testing.T) (s *surface, c *accessContent, advance func(time.Duration), voiceOver *bool) {
+// with a client of the accessibility API as *client tells, and nothing
+// asked yet.
+func idleFixture(t *testing.T) (s *surface, c *accessContent, advance func(time.Duration), client *bool) {
 	t.Helper()
 	s = accessFixture(t)
 	c = &accessContent{s: s, tree: accessPair(2)}
 	s.w.h = c
 	now := time.Unix(1_700_000_000, 0)
-	on := false
-	prevActive, prevLast, prevNow, prevVoiceOver := accessActive.Swap(false), accessLast.Swap(0), accessNow, voiceOverEnabled
+	there := false
+	prevActive, prevReleased, prevLast, prevNow, prevClients := accessActive.Swap(false), accessReleased.Swap(false), accessLast.Swap(0), accessNow, accessClients
 	accessNow = func() time.Time { return now }
-	voiceOverEnabled = func() bool { return on }
+	accessClients = func() bool { return there }
 	t.Cleanup(func() {
 		accessActive.Store(prevActive)
+		accessReleased.Store(prevReleased)
 		accessLast.Store(prevLast)
-		accessNow, voiceOverEnabled = prevNow, prevVoiceOver
+		accessNow, accessClients = prevNow, prevClients
 	})
-	return s, c, func(d time.Duration) { now = now.Add(d) }, &on
+	return s, c, func(d time.Duration) { now = now.Add(d) }, &there
 }
 
-// A window asked about once, as by a window manager, stops describing
-// its frames once nothing asked for the idle timeout, unless VoiceOver is
-// on, and starts again with the next query.
+// A window asked about once, as by a script that quit, stops describing
+// its frames once nothing asked for the idle timeout and no client is
+// left, and starts again with the next query.
 func TestAccessIdleRelease(t *testing.T) {
-	s, c, advance, voiceOver := idleFixture(t)
+	s, c, advance, _ := idleFixture(t)
 	s.accessRequested() // AppKit asks the view for its children
 	if !c.access || s.elements[2] == nil {
 		t.Fatal("the first query did not have the content tell its tree")
@@ -109,18 +89,10 @@ func TestAccessIdleRelease(t *testing.T) {
 		t.Fatal("released before the idle timeout")
 	}
 
-	// VoiceOver reads what changes without asking again.
-	*voiceOver = true
 	advance(2 * time.Second)
 	c.frame()
-	if !c.access || !s.accessOn {
-		t.Fatal("released while VoiceOver was on")
-	}
-
-	*voiceOver = false
-	c.frame()
 	if c.access || s.accessOn {
-		t.Fatalf("still describing frames %v after the last query with VoiceOver off: events %v", accessIdleTimeout+time.Second, c.events)
+		t.Fatalf("still describing frames %v after the last query with no client left: events %v", accessIdleTimeout+time.Second, c.events)
 	}
 	// No window starts on its first frame because another was asked
 	// about long ago.
@@ -144,6 +116,81 @@ func TestAccessIdleRelease(t *testing.T) {
 	c.frame()
 	if !c.access {
 		t.Fatal("released by the frame after the query that started it again")
+	}
+}
+
+// A client that asked once and then only waits for notifications, as an
+// AXObserver's does, keeps getting them however long it asks nothing, and
+// for the timeout after it was last found there.
+func TestAccessWaitingClientKeepsNotifications(t *testing.T) {
+	s, c, advance, client := idleFixture(t)
+	*client = true
+	s.accessRequested()
+	button := s.elements[2].obj
+	told := 0
+	observeAccessNotes(t, func(obj id) {
+		if obj == button {
+			told++
+		}
+	})
+	for i := range 10 {
+		advance(accessIdleTimeout + time.Second)
+		c.tree = accessPair(2)
+		c.tree.Nodes[1].Label = strconv.Itoa(i)
+		c.frame()
+		if told != i+1 {
+			t.Fatalf("the client was told of %d changes of %d", told, i+1)
+		}
+	}
+
+	*client = false
+	c.frame()
+	if !c.access {
+		t.Fatal("released as soon as the client was gone")
+	}
+	advance(accessIdleTimeout + time.Second)
+	c.frame()
+	if c.access {
+		t.Fatal("still describing frames long after the client was gone")
+	}
+}
+
+// A client that comes after the release may observe the app alone, and ask
+// nothing of the surface: the next frame tells it what changed.
+func TestAccessClientAfterReleaseGetsNotifications(t *testing.T) {
+	s, c, advance, client := idleFixture(t)
+	s.accessRequested()
+	button := s.elements[2].obj
+	advance(accessIdleTimeout + time.Second)
+	c.frame()
+	if c.access {
+		t.Fatal("the idle latch was not released")
+	}
+	told := false
+	observeAccessNotes(t, func(obj id) { told = told || obj == button })
+
+	*client = true
+	c.tree = accessPair(2)
+	c.tree.Nodes[1].Label = "Changed"
+	s.frameNow(false)
+	if !c.access || !told {
+		t.Fatalf("describing frames %v, the change told %v", c.access, told)
+	}
+	c.frame()
+	if !c.access {
+		t.Fatal("released by the frame after the one that started it again")
+	}
+}
+
+// Before macOS 27 nothing tells whether a client is left: the frames
+// describe themselves for good.
+func TestAccessClientsUnknown(t *testing.T) {
+	load()
+	prev := applicationAccessibilityEnabled
+	applicationAccessibilityEnabled = func() uintptr { return 0 }
+	t.Cleanup(func() { applicationAccessibilityEnabled = prev })
+	if !accessClients() {
+		t.Fatal("no client, though nothing tells")
 	}
 }
 
@@ -202,23 +249,23 @@ func TestAccessElementQuery(t *testing.T) {
 	}
 }
 
-// VoiceOver is asked about once the timeout has passed, not by every
-// frame described before it.
-func TestAccessIdleAsksVoiceOverOnlyWhenIdle(t *testing.T) {
+// Clients are asked about once the timeout has passed, not by every frame
+// described before it.
+func TestAccessIdleAsksForClientsOnlyWhenIdle(t *testing.T) {
 	s, c, advance, _ := idleFixture(t)
 	asked := 0
-	voiceOverEnabled = func() bool { asked++; return true }
+	accessClients = func() bool { asked++; return true }
 	s.accessRequested()
 	for range 3 {
 		advance(time.Second)
 		c.frame()
 	}
 	if asked != 0 {
-		t.Fatalf("VoiceOver was asked about %d times by frames within the idle timeout", asked)
+		t.Fatalf("clients were asked about %d times by frames within the idle timeout", asked)
 	}
 	advance(accessIdleTimeout)
 	c.frame()
 	if asked == 0 || !c.access {
-		t.Fatalf("past the timeout VoiceOver was asked about %d times, still describing %v", asked, c.access)
+		t.Fatalf("past the timeout clients were asked about %d times, still describing %v", asked, c.access)
 	}
 }

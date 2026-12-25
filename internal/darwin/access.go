@@ -67,10 +67,14 @@ var (
 	// in this process, so secondary windows enable accessibility on their
 	// first frame instead of returning an empty AX tree on first query.
 	accessActive atomic.Bool
+	// accessReleased records that a surface stopped describing its frames
+	// as no assistive technology was left: the next frame there is one
+	// again starts them again (frameNow).
+	accessReleased atomic.Bool
 	// accessLast is when assistive technology last asked about a surface
-	// or one of its elements, as accessNow's nanoseconds, or 0 before any
-	// did: of the process, as accessActive is, so that the windows it
-	// has describing their frames stop together.
+	// or one of its elements, or was last found to be there, as
+	// accessNow's nanoseconds: of the process, as accessActive is, so that
+	// the windows it has describing their frames stop together.
 	accessLast     atomic.Int64
 	postAccessNote uintptr // NSAccessibilityPostNotification
 	// postAccessInfo is NSAccessibilityPostNotificationWithUserInfo.
@@ -656,39 +660,57 @@ func (el *accessElement) apply(n platform.AccessNode, fresh bool) (valueChanged 
 }
 
 // accessIdleTimeout is how long after the last query of assistive
-// technology the surfaces stop describing their frames while VoiceOver is
-// off. A window manager, an input method or a clipboard tool asks about a
-// window once, which otherwise had every frame after it build its tree
-// and compare it with the last for as long as the window lived.
+// technology the surfaces stop describing their frames, if none is left
+// (accessClients). A script or a tool that asks about a window and quits
+// otherwise had every frame after it build its tree and compare it with
+// the last for as long as the window lived.
 const accessIdleTimeout = 15 * time.Second
 
 // accessNow is the clock the idle timeout reads; tests replace it.
 var accessNow = time.Now
 
-// voiceOverEnabled reports whether VoiceOver is on, which reads what
-// changes without asking again: the surfaces keep describing their frames
-// for it however long ago it asked. Tests replace it.
-var voiceOverEnabled = func() bool {
-	ws := send(class("NSWorkspace"), "sharedWorkspace")
-	if ws == 0 || !sendBool(ws, "respondsToSelector:", uintptr(sel("isVoiceOverEnabled"))) {
-		return false
+// accessClients reports whether assistive technology may be waiting for
+// notifications, which it does without asking anything: the surfaces keep
+// describing their frames for it however long ago it asked. Tests replace
+// it.
+//
+// AppKit does not tell who observes its notifications, but from macOS 27
+// AXApplicationAccessibilityEnabled tells whether any process that asked
+// the app for its accessibility is still there: VoiceOver, Switch Control
+// and Voice Control, as Apple documents, and any client of the AXUIElement
+// API, with an observer or without, until it quits. Before macOS 27
+// nothing tells such a client from one that asked once and left (NSWorkspace
+// knows of VoiceOver and Switch Control alone), so there may always be one.
+var accessClients = func() bool {
+	enabled := applicationAccessibilityEnabled()
+	if enabled == 0 {
+		return true
 	}
-	return sendBool(ws, "isVoiceOverEnabled")
+	if r, _, _ := purego.SyscallN(enabled); byte(r) != 0 {
+		return true
+	}
+	ws := send(class("NSWorkspace"), "sharedWorkspace")
+	return sendBool(ws, "isVoiceOverEnabled") || sendBool(ws, "isSwitchControlEnabled")
 }
 
-// shouldReleaseAccess reports whether a surface describing its frames
-// (on) stops: nothing asked since last for longer than accessIdleTimeout,
-// and VoiceOver is off. VoiceOver is the one reader of changes the
-// backend knows of: AppKit does not tell which clients observe its
-// notifications (AXObserver), so another one that waits for them
-// without asking again gets none after the release until it asks.
-func shouldReleaseAccess(on bool, last, now time.Time, voiceOver bool) bool {
-	return on && !last.IsZero() && now.Sub(last) > accessIdleTimeout && !voiceOver
-}
+// applicationAccessibilityEnabled returns the address of
+// AXApplicationAccessibilityEnabled, or 0 before macOS 27.
+var applicationAccessibilityEnabled = sync.OnceValue(func() uintptr {
+	lib, err := purego.Dlopen("/System/Library/Frameworks/Accessibility.framework/Accessibility", purego.RTLD_LAZY|purego.RTLD_GLOBAL)
+	if err != nil {
+		return 0
+	}
+	p, err := purego.Dlsym(lib, "AXApplicationAccessibilityEnabled")
+	if err != nil {
+		return 0
+	}
+	return p
+})
 
 // accessRequested starts the content describing its frames, the first
-// time AppKit asks about the surface, and again once it stopped as nobody
-// asked (UpdateAccessibility); every query keeps it going.
+// time AppKit asks about the surface, and again once it stopped as no
+// assistive technology was left (UpdateAccessibility); every query keeps
+// it going.
 func (s *surface) accessRequested() {
 	accessLast.Store(accessNow().UnixNano())
 	accessActive.Store(true)
@@ -709,17 +731,23 @@ func (s *surface) UpdateAccessibility(tree *platform.AccessTree) {
 	if tree == nil || s.w.closed || s.accessDead {
 		return
 	}
-	if last := accessLast.Load(); last != 0 && !s.updating && shouldReleaseAccess(s.accessOn, time.Unix(0, last), accessNow(), false) && !voiceOverEnabled() {
-		// VoiceOver is asked about only once the timeout has passed, not
+	if s.accessOn && !s.updating && accessNow().UnixNano()-accessLast.Load() > int64(accessIdleTimeout) {
+		// Clients are asked about only once the timeout has passed, not
 		// by every frame described before it.
-		// The elements stay as the last tree told them, for what still
-		// holds them: the next query has the content tell its tree at
-		// once (accessRequested). No surface starts on its first frame
-		// meanwhile (accessActive).
-		s.accessOn = false
-		accessActive.Store(false)
-		s.send(platform.SurfaceEvent{Kind: platform.AccessibilityOff})
-		return
+		if accessClients() {
+			accessLast.Store(accessNow().UnixNano())
+		} else {
+			// The elements stay as the last tree told them: the next query
+			// has the content tell its tree at once (accessRequested), and
+			// so does the next frame there is a client for, which then
+			// hears of what changed meanwhile (frameNow). No surface
+			// starts on its first frame before that (accessActive).
+			s.accessOn = false
+			accessActive.Store(false)
+			accessReleased.Store(true)
+			s.send(platform.SurfaceEvent{Kind: platform.AccessibilityOff})
+			return
+		}
 	}
 	// AppKit may synchronously reenter through an accessibility notification.
 	// Finish one tree before applying the newest nested update: a nested

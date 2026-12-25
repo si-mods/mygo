@@ -3524,22 +3524,26 @@ closed window is retained.
   actions. It makes the tree in memory it keeps from frame to frame (two
   trees, in turn) and tells it under `UpdateAccessibility` only where it
   differs from the last it told (`sameAccess`): a caret blinking or a
-  color changing tells nothing. A window manager, an input method or a
-  clipboard tool asks once and never again: when nothing asked for 15
-  seconds and nobody reads what changes (no client of UI Automation
-  listens on Windows, VoiceOver is off on macOS), the backend sends
+  color changing tells nothing. When nothing asked for 15 seconds and
+  nobody is left who may read what changes, the backend sends
   `AccessibilityOff` under `UpdateAccessibility` and the engine stops
-  describing its frames. A query of the window, of an element a client
+  describing its frames. On Windows that is when no client of UI
+  Automation listens (`UiaClientsAreListening`). On macOS it is when
+  `AXApplicationAccessibilityEnabled` (macOS 27) says that no process
+  that asked for the app's accessibility is still there, and neither
+  VoiceOver nor Switch Control is on. AppKit does not tell who observes
+  its notifications, so before macOS 27 a client that waits for them
+  cannot be told from one that asked once, and the frames are described
+  for good. So they are for a window manager or an input method that
+  asks once and keeps running, on any macOS: what is saved is what
+  follows a tool that quit. A query of the window, of an element a client
   kept or, on Windows, of a text range it kept counts, and the first one
   after starts it again, the last frame's tree told at once; the calls
-  the backend's own notifications cause do not. macOS knows of VoiceOver
-  alone: AppKit does not tell which clients observe its notifications,
-  so Switch Control, Voice Control or a tool of its own that waits for
-  them without asking again gets none from 15 seconds after its last
-  query until it asks, and AppKit answers most attributes of an element
-  a client kept without asking the backend, which is no query either.
-  Linux and phones never stop. The walk takes each subtree nothing
-  changed in from the tree told last (`ui/access_reuse.go`): nodes marked
+  the backend's own notifications cause do not. On macOS the first frame
+  that finds a client again does as well, as one may observe the app
+  without asking about the window. Linux and phones never stop. The walk
+  takes each subtree nothing changed in from the tree told last
+  (`ui/access_reuse.go`): nodes marked
   anything, and those holding them, are described again, as are subtrees
   entered otherwise, showing elsewhere, holding the focus, under a node
   whose role changed or holding a node that reads more than its own
