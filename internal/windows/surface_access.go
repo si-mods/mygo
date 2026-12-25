@@ -268,9 +268,13 @@ type uiaTree struct {
 	focus uint64
 	quiet bool // building the tree a client asked for
 	// active reports whether the content currently pushes accessibility
-	// trees to this surface; lastQuery records the last external
-	// WM_GETOBJECT request so an idle one-off query can release the latch.
+	// trees to this surface; lastQuery records the last external query,
+	// a WM_GETOBJECT or a call of an element's provider, so an idle
+	// one-off query can release the latch; updating tells that update is
+	// raising UIA's events, whose calls back into the provider are no
+	// client's query.
 	active    bool
+	updating  bool
 	lastQuery time.Time
 	// announced is the text of the live region of announcements, and
 	// alerted that of the alerts'.
@@ -441,6 +445,9 @@ func boolVariant(v bool) variant {
 // animation frame.
 const accessIdleTimeout = 15 * time.Second
 
+// accessNow is the clock the idle timeout reads; tests replace it.
+var accessNow = time.Now
+
 // shouldReleaseAccess reports whether an active UIA latch has been idle
 // past accessIdleTimeout with no listening UIA clients.
 func shouldReleaseAccess(active bool, lastQuery, now time.Time, hasClients bool) bool {
@@ -458,7 +465,7 @@ func (s *surface) accessRoot() *uiaElement {
 		t.root.root = true
 		s.access = t
 	}
-	t.lastQuery = time.Now()
+	t.lastQuery = accessNow()
 	if !t.active || len(t.order) == 0 {
 		t.active = true
 		t.quiet = true
@@ -490,12 +497,40 @@ func (s *surface) UpdateAccessibility(tree *platform.AccessTree) {
 	if t == nil || tree == nil {
 		return
 	}
-	if shouldReleaseAccess(t.active, t.lastQuery, time.Now(), listening()) {
+	if shouldReleaseAccess(t.active, t.lastQuery, accessNow(), listening()) {
 		t.active = false
 		s.send(platform.SurfaceEvent{Kind: platform.AccessibilityOff})
 		return
 	}
+	t.updating = true
+	defer func() { t.updating = false }()
 	t.update(tree)
+}
+
+// queried records that a client of UI Automation called the provider of
+// e, or a text range of it (ITextRangeProvider), and reports whether e
+// is still in the tree. A client that keeps a
+// provider and asks it again over COM sends no new WM_GETOBJECT: its
+// calls keep the latch as accessRoot's do, and the first one after the
+// latch was released has the content describe its frames again, the
+// last one at once, so that the call answers from the tree as it is now.
+func (e *uiaElement) queried() bool {
+	if e.dead {
+		return false
+	}
+	t := e.tree
+	if t == nil || t.updating {
+		return true
+	}
+	t.lastQuery = accessNow()
+	if !t.active && t.s != nil && !t.s.w.closed {
+		t.active = true
+		t.quiet = true
+		t.s.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
+		t.quiet = false
+	}
+	// The tree told meanwhile may hold e no more.
+	return !e.dead
 }
 
 // destroyAccess disconnects the tree when the surface's window goes.
@@ -951,10 +986,17 @@ func initUIA() {
 	vtbl := func(methods ...uintptr) []uintptr { return append(slices.Clone(unknown), methods...) }
 	live := func(this uintptr) (*uiaElement, uintptr) {
 		e := uiaOf(this)
-		if e.dead {
+		if !e.queried() {
 			return nil, uiaElementNotAvailable
 		}
 		return e, sOK
+	}
+	// asked is live for the getters that answer from the node whatever
+	// became of the element.
+	asked := func(this uintptr) *uiaElement {
+		e := uiaOf(this)
+		e.queried()
+		return e
 	}
 
 	// The node of a web view's page is WebView2's provider of the page,
@@ -1164,7 +1206,7 @@ func initUIA() {
 	uiaVtbls[ifaceToggle] = vtbl(
 		cb(press),
 		cb(func(this, p uintptr) uintptr { // get_ToggleState
-			*(*int32)(native(p)) = toggleState(uiaOf(this).n)
+			*(*int32)(native(p)) = toggleState(asked(this).n)
 			return sOK
 		}),
 	)
@@ -1189,7 +1231,7 @@ func initUIA() {
 		cb(func(this uintptr) uintptr { return selectItem(this, true) }),  // AddToSelection
 		cb(func(this uintptr) uintptr { return uiaInvalidOperation }),     // RemoveFromSelection
 		cb(func(this, p uintptr) uintptr { // get_IsSelected
-			setBool(p, selected(uiaOf(this)))
+			setBool(p, selected(asked(this)))
 			return sOK
 		}),
 		cb(func(this, p uintptr) uintptr { // get_SelectionContainer
@@ -1240,7 +1282,7 @@ func initUIA() {
 
 	rangeOf := func(get func(n platform.AccessNode) float64) uintptr {
 		return cb(func(this, p uintptr) uintptr {
-			setFloat(p, get(uiaOf(this).n))
+			setFloat(p, get(asked(this).n))
 			return sOK
 		})
 	}
@@ -1248,7 +1290,7 @@ func initUIA() {
 		setValue,
 		rangeOf(rangeValue),
 		cb(func(this, p uintptr) uintptr { // get_IsReadOnly
-			n := uiaOf(this).n
+			n := asked(this).n
 			setBool(p, n.Actions&platform.ActionIncrement == 0 || n.States&platform.AccessReadOnly != 0)
 			return sOK
 		}),
@@ -1270,11 +1312,11 @@ func initUIA() {
 			return e.act(platform.AccessSetValue, wstr(s))
 		}),
 		cb(func(this, p uintptr) uintptr { // get_Value
-			*(*uintptr)(native(p)) = bstr(uiaOf(this).n.Value)
+			*(*uintptr)(native(p)) = bstr(asked(this).n.Value)
 			return sOK
 		}),
 		cb(func(this, p uintptr) uintptr { // get_IsReadOnly
-			n := uiaOf(this).n
+			n := asked(this).n
 			setBool(p, n.Actions&platform.ActionSetValue == 0 || n.States&platform.AccessReadOnly != 0)
 			return sOK
 		}),
@@ -1300,7 +1342,7 @@ func initUIA() {
 		expand(true),
 		expand(false),
 		cb(func(this, p uintptr) uintptr { // get_ExpandCollapseState
-			*(*int32)(native(p)) = expandState(uiaOf(this).n)
+			*(*int32)(native(p)) = expandState(asked(this).n)
 			return sOK
 		}),
 	)
