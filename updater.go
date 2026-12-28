@@ -422,6 +422,17 @@ func installUpdate(ctx context.Context, get update.Getter, m update.Manifest, ke
 	unpacked := filepath.Join(work, "app")
 	swap := func(dir, target string) error {
 		prev := previousDir(target)
+		if _, from, started, err := readPreviousMark(prev); err == nil && from == current && !started {
+			// The running app installed an update before, which has not
+			// started: prev holds the running version. It stays, as the one
+			// known to start, and as Windows deletes no executable that
+			// runs; the update that never ran goes.
+			if err := swapFiles(dir, target, ""); err != nil {
+				return err
+			}
+			markPrevious(prev, m.Version, current)
+			return nil
+		}
 		if err := os.RemoveAll(prev); err != nil {
 			return err
 		}

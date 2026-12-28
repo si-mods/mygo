@@ -444,6 +444,68 @@ func TestUpdaterRollback(t *testing.T) {
 	}
 }
 
+// An update installed over one that has not started yet, as the app was
+// not opened again in between, keeps the version that runs: it is the one
+// that is known to start, and Windows deletes no executable that runs.
+func TestUpdaterTwiceBeforeRestart(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("updates wait for the app to exit, and a later one takes the place of the one before")
+	}
+	ctx := context.Background()
+	oldStart, oldFile := startRestored, rolledBackFile
+	startRestored = func(string) bool { return true }
+	rolledBack := filepath.Join(t.TempDir(), "mygo-rolled-back")
+	rolledBackFile = func() (string, error) { return rolledBack, nil }
+	t.Cleanup(func() { startRestored, rolledBackFile = oldStart, oldFile })
+
+	target, main := installedApp(t)
+	prev := previousDir(target)
+	install := func(version, content string) {
+		t.Helper()
+		_, key, m, _ := updateServer(t, version, content, "")
+		if err := installUpdate(ctx, httpGet, m, key, "1.1.9", target, nil); err != nil {
+			t.Fatalf("installing %s: %v", version, err)
+		}
+		if b, _ := os.ReadFile(main); string(b) != content {
+			t.Fatalf("after the update to %s main = %q", version, b)
+		}
+		if b, _ := os.ReadFile(filepath.Join(prev, "main")); string(b) != "v1" {
+			t.Fatalf("after the update to %s the version kept is %q, want the one that runs", version, b)
+		}
+		if v, from, started, err := readPreviousMark(prev); v != version || from != "1.1.9" || started || err != nil {
+			t.Fatalf("after the update to %s the mark is %q from %q, %v, %v", version, v, from, started, err)
+		}
+	}
+	install("1.2.0", "v2")
+	// 1.1.9 still runs, from where it is kept now: open, it cannot be
+	// deleted on Windows either.
+	running, err := os.Open(filepath.Join(prev, "main"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	install("1.3.0", "v3")
+	running.Close()
+	if left, _ := filepath.Glob(filepath.Join(target, ".*.old-*")); len(left) > 0 {
+		t.Errorf("left behind: %q", left)
+	}
+
+	// 1.3.0 dies at its first start: 1.1.9 comes back, not 1.2.0, which
+	// never ran.
+	if checkUpdatedStart(target, "1.3.0") {
+		t.Fatal("the first start was rolled back")
+	}
+	firstStart.Lock()
+	firstStart.lock.Close()
+	firstStart.lock, firstStart.target, firstStart.version = nil, "", ""
+	firstStart.Unlock()
+	if !checkUpdatedStart(target, "1.3.0") {
+		t.Fatal("a first start that died was not rolled back")
+	}
+	if b, _ := os.ReadFile(main); string(b) != "v1" {
+		t.Errorf("after the rollback main = %q", b)
+	}
+}
+
 // The first start of an update proves itself when a window of the app
 // shows: not as it is made hidden.
 func TestUpdaterProvesOnShow(t *testing.T) {
