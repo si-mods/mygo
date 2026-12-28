@@ -2214,7 +2214,8 @@ const sweepEvery = 120
 // trim themselves): the textures of images, canvases, glyph atlases and
 // blurs, the instance buffer, and what the frame builder and the damage
 // tracking keep, as large as the largest frame drawn. The next frame makes
-// what it draws with again, and draws whole. Once every window on the
+// what it draws with again, and draws whole. Video drawn in updates stays,
+// as nothing could make it again. Once every window on the
 // device is idle, the driver frees what it keeps for drawing too
 // (IDXGIDevice3::Trim). It runs on the main thread, like Render and
 // Release.
@@ -2223,6 +2224,9 @@ func (r *Renderer) TrimIdle() {
 		return
 	}
 	for id, t := range r.images {
+		if t.video && t.source.Value() != nil {
+			continue // the only copy of its pixels
+		}
 		freeTexture(t)
 		delete(r.images, id)
 	}

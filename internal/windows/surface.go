@@ -1431,6 +1431,9 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 		// the content took it as a key of its own, or records the keys.
 		return 0, m == wmKeyDown || rawTaken || s.capture
 	case wmKeyUp, wmSysKeyUp:
+		// The key's own characters came before its release: those after it
+		// were posted alone, by a program that types with WM_CHAR.
+		s.acted = false
 		modifiers := mods()
 		if wp == vkProcessKey {
 			wp = s.resolveProcessKey(lp, modifiers)
