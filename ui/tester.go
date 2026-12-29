@@ -721,6 +721,16 @@ func (t *Tester) PressButton(p Point, button, clicks int) {
 	t.Frame()
 }
 
+// PressControlClick presses at p as a Control-click on macOS does: the
+// secondary button, told as PointerEvent.ControlClick. ReleaseButton with
+// button 1 lets go of it.
+func (t *Tester) PressControlClick(p Point) {
+	m := platform.Modifiers(t.held | Ctrl)
+	t.pev(platform.SurfaceEvent{Kind: platform.PointerMove, X: float64(p.X), Y: float64(p.Y), Mods: m})
+	t.pev(platform.SurfaceEvent{Kind: platform.PointerDown, X: float64(p.X), Y: float64(p.Y), Button: 1, ControlClick: true, Clicks: 1, Mods: m})
+	t.Frame()
+}
+
 // ReleaseButton lets go of the pointer's button at p.
 func (t *Tester) ReleaseButton(p Point, button int) {
 	m := platform.Modifiers(t.held)

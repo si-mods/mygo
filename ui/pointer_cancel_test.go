@@ -358,3 +358,35 @@ func TestPointerCancelChoosesNoMenuItem(t *testing.T) {
 		}
 	}
 }
+
+// A Control-click on macOS is told from the secondary button's click for as
+// long as the press lasts, and does not mark the next one.
+func TestPointerControlClick(t *testing.T) {
+	var got []PointerEvent
+	tt := NewTester(func() {
+		Box().Style(style.Width(100), style.Height(100)).OnPointer(func(ev PointerEvent) { got = append(got, ev) })
+	}, 100, 100)
+	check := func(what string, control bool, kinds ...PointerEventKind) {
+		t.Helper()
+		if len(got) != len(kinds) {
+			t.Fatalf("%s: %+v, want kinds %v", what, got, kinds)
+		}
+		for i, ev := range got {
+			if ev.Kind != kinds[i] || ev.Button != 1 || ev.ControlClick != control {
+				t.Errorf("%s: event %d is %+v, want kind %v, ControlClick %v", what, i, ev, kinds[i], control)
+			}
+		}
+		got = nil
+	}
+	p := Point{X: 20, Y: 20}
+	tt.PressControlClick(p)
+	tt.MoveTo(Point{X: 40, Y: 20})
+	tt.ReleaseButton(Point{X: 40, Y: 20}, 1)
+	check("Control-click", true, PointerPress, PointerMove, PointerRelease)
+	tt.PressButton(p, 1, 1)
+	tt.ReleaseButton(p, 1)
+	check("right click", false, PointerPress, PointerRelease)
+	tt.PressControlClick(p)
+	tt.CancelPress()
+	check("canceled Control-click", true, PointerPress, PointerCancel)
+}

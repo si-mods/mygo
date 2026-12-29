@@ -770,7 +770,10 @@ type SurfaceEvent struct {
 	X, Y float64
 	// Button is 0 for the primary button, 1 the secondary, 2 the middle.
 	Button int
-	Clicks int
+	// ControlClick marks the PointerDown of a Control-click on macOS: Button
+	// is the secondary one, which it stands for, while the primary is down.
+	ControlClick bool
+	Clicks       int
 	// DX and DY are scroll distances in DIPs; Precise marks touchpads and
 	// other devices that scroll by pixels rather than by lines. Momentum
 	// marks scrolling that continues after the fingers leave a touchpad.

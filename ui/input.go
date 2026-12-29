@@ -83,8 +83,14 @@ type PointerEvent struct {
 	// pressing, which is how a drag tells the primary button from the
 	// others.
 	Button int
-	Clicks int
-	Mods   Modifiers
+	// ControlClick says that the press is a Control-click on macOS: Button
+	// is 1, the secondary button it stands for, but the button down is the
+	// primary one. The moves, the release and the cancel of the press tell
+	// it too, even once Control is up. What passes the pointer on to another
+	// computer, as a remote desktop, sends the button that is down.
+	ControlClick bool
+	Clicks       int
+	Mods         Modifiers
 	// Pointer is the device pressing or moving, as Pointer Events'
 	// pointerType, and Pressure how hard it presses, from 0 to 1: a
 	// pen's or a finger's where the system tells it, else, as for a
@@ -491,6 +497,9 @@ func (e *engine) event(ev platform.SurfaceEvent) bool {
 		e.ptr, e.pressure = pointerOf(&ev, e.pressed != 0 || ev.Kind == platform.PointerDown)
 		e.pointerTime, e.tiltX, e.tiltY, e.twist = ev.Time, ev.TiltX, ev.TiltY, ev.Twist
 		e.lastTouch = ev.Touch
+		if ev.Kind == platform.PointerDown {
+			e.controlClick = ev.ControlClick
+		}
 	}
 	if ev.Touch && e.touch != nil && ev.Kind >= platform.PointerMove && ev.Kind <= platform.PointerLeave && e.touch.pointer(&ev) {
 		// What a finger does beyond a press (touch.go): it pans, flings
@@ -1103,7 +1112,7 @@ func (e *engine) pointerTo(id nodeID, k PointerEventKind, p Point, button, click
 	}
 	r := e.absRect(id)
 	at := e.unpose(id, p)
-	ev := PointerEvent{Kind: k, X: at.X - r.X, Y: at.Y - r.Y, Window: p, Button: button, Clicks: clicks, Mods: e.mods,
+	ev := PointerEvent{Kind: k, X: at.X - r.X, Y: at.Y - r.Y, Window: p, Button: button, ControlClick: e.controlClick && button == 1, Clicks: clicks, Mods: e.mods,
 		Pointer: e.ptr, Pressure: e.pressure, Time: e.pointerTime, TiltX: e.tiltX, TiltY: e.tiltY, Twist: e.twist}
 	if k == PointerRelease || k == PointerCancel {
 		ev.Pressure = 0

@@ -97,6 +97,9 @@ ui.Column().Style(cardStyle).Focusable().OnPointer(func(ev ui.PointerEvent) {
 Elements deliver pointer events to the innermost target under the pointer:
 a button inside a clickable row takes its own clicks. Secondary clicks (or
 Control-click on macOS) open the innermost `ContextMenu` or `PopoverMenu`.
+`OnPointer` tells a Control-click as the secondary button, with
+`PointerEvent.ControlClick` set: what passes the pointer on to another
+computer, as a remote desktop, sends the primary button then, the one down.
 
 `PassThrough(true)` lets the pointer through an element to what is under it
 while its children take it as they would, as a floating layer of controls

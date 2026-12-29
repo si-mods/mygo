@@ -4488,6 +4488,34 @@ func TestContentWindow(t *testing.T) {
 	}
 }
 
+// TestContentWindowControlClick tells a Control-click on macOS from a click
+// of the secondary button, also one an event tap posted as a primary one.
+func TestContentWindowControlClick(t *testing.T) {
+	var frames, controls, secondaries atomic.Int32
+	w := newWindow(t, mygo.WindowOptions{Title: "Control-click", Width: 400, Height: 300, Content: ui.View(func() {
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Draw(countFrames(&frames)).OnPointer(func(ev ui.PointerEvent) {
+			switch {
+			case ev.Button != 1 || ev.Kind == ui.PointerMove:
+			case ev.ControlClick:
+				controls.Add(1)
+			default:
+				secondaries.Add(1)
+			}
+		})
+	})})
+	eventually(t, "a frame", func() bool { return frames.Load() > 0 })
+	if !controlClick(w, 100, 50) {
+		t.Skip("a Control-click is a secondary click on macOS only")
+	}
+	eventually(t, "the Control-click's press and release", func() bool { return controls.Load() == 2 })
+	if secondaryClickAsPrimary(w, 100, 50) {
+		eventually(t, "the secondary button's press and release", func() bool { return secondaries.Load() == 2 })
+	}
+	if n := controls.Load(); n != 2 {
+		t.Errorf("%d events of a Control-click, want 2", n)
+	}
+}
+
 // TestContentWindowVibrancy shows native UI over the window's material,
 // which the view learns shows (ui.Context.Vibrancy) on macOS and on Windows
 // 11 22H2 and later: there the window has no redirection bitmap, and the

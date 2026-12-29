@@ -670,6 +670,9 @@ type engine struct {
 	pressure            float32
 	pointerTime         float64
 	tiltX, tiltY, twist int
+	// controlClick says the last press was a Control-click on macOS
+	// (PointerEvent.ControlClick).
+	controlClick bool
 	// inputs is the state of those features, an *inputState made on
 	// first use (inputmore.go).
 	inputs any
