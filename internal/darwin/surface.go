@@ -1066,14 +1066,14 @@ func swipeBack(deltaX float64) (back, ok bool) {
 	return false, false
 }
 
-func (s *surface) mouse(kind platform.SurfaceEventKind, ev id, button int) {
+func (s *surface) mouse(kind platform.SurfaceEventKind, ev id, button int, controlClick bool) {
 	x, y := s.location(ev)
 	pointer, pressure := mouseDevice(ev)
 	var tiltX, tiltY, twist int
 	if pointer == platform.PointerPen && int16(sendInt(ev, "subtype")) == 1 {
 		tiltX, tiltY, twist = tabletAngles(ev)
 	}
-	s.send(platform.SurfaceEvent{Kind: kind, X: x, Y: y, Button: button, Clicks: sendInt(ev, "clickCount"), Mods: eventMods(ev),
+	s.send(platform.SurfaceEvent{Kind: kind, X: x, Y: y, Button: button, ControlClick: controlClick, Clicks: sendInt(ev, "clickCount"), Mods: eventMods(ev),
 		Pointer: pointer, Pressure: pressure, Time: msgFloat(ev, sel("timestamp")) * 1000, TiltX: tiltX, TiltY: tiltY, Twist: twist})
 }
 
@@ -1347,7 +1347,7 @@ func registerSurfaceClass() {
 				}
 				send(s.w.win, "makeFirstResponder:", uintptr(self))
 			}
-			s.mouse(kind, ev, btn)
+			s.mouse(kind, ev, btn, btn == 1 && button == 0 && sendInt(ev, "buttonNumber") == 0)
 			if kind == platform.PointerUp && button == 0 {
 				s.secondaryClick = false
 			}
