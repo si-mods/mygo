@@ -1910,6 +1910,25 @@ var fixedLineHeightOp = sa.Op{Name: "FixedLineHeight", Unit: sa.UFixedLineHeight
 
 var fixedLineHeightEval = sa.Op{Name: "FixedLineHeight", Kind: sa.KindReactive, Bind: sa.BindEval, Unit: sa.UFixedLineHeight, Off: sa.OffFixedLineHeight, Eval: evalNum}
 
+// CapCenter centers each line's cap-height band vertically in
+// its line box without shrinking the line height, so text aligns
+// optically with icons across fonts. Inherited; s.CapCenter(false) opts
+// out inside a CapCenter container or theme.
+func CapCenter[V BoolValue](v V) Attr {
+	if x, ok := boolOf(&capCenterOp, any((*V)(nil)), unsafe.Pointer(&v)); ok {
+		return x
+	}
+	switch x := any(v).(type) {
+	case func() bool, *reactive.Signal[bool], *reactive.Memo[bool]:
+		return reactiveOf[bool](&capCenterEval, x)
+	}
+	panic("unreachable")
+}
+
+var capCenterOp = sa.Op{Name: "CapCenter", Unit: sa.UCapCenter, WordSize: uint8(unsafe.Sizeof(*(*bool)(nil))), Off: sa.OffCapCenter, Decode: sa.PutWords}
+
+var capCenterEval = sa.Op{Name: "CapCenter", Kind: sa.KindReactive, Bind: sa.BindEval, Unit: sa.UCapCenter, Off: sa.OffCapCenter, Eval: evalBool}
+
 // DecorationColor colors the underlines and strikethroughs of the
 // text, as CSS's text-decoration-color.
 func DecorationColor[V ColorValue](v V) Attr {
@@ -3248,6 +3267,9 @@ func (r Resolved) Strikethrough() bool { return *(*bool)(r.at(sa.OffStrikethroug
 
 // FixedLineHeight returns the value the attributes give FixedLineHeight, zero for none.
 func (r Resolved) FixedLineHeight() float32 { return *(*float32)(r.at(sa.OffFixedLineHeight)) }
+
+// CapCenter returns the value the attributes give CapCenter, zero for none.
+func (r Resolved) CapCenter() bool { return *(*bool)(r.at(sa.OffCapCenter)) }
 
 // DecorationColor returns the value the attributes give DecorationColor, zero for none.
 func (r Resolved) DecorationColor() Color { return *(*Color)(r.at(sa.OffDecorationColor)) }

@@ -277,6 +277,10 @@ s.Hover(s.Underline(true)).`},
 	{"Strikethrough", "Strikethrough", "bool", `draws a line through the text.`},
 	{"FixedLineHeight", "FixedLineHeight", "num", `is the height of a line in DIPs, whatever the font size, over
 LineHeight: rows of text that line up with a grid.`},
+	{"CapCenter", "CapCenter", "bool", `centers each line's cap-height band vertically in its line box without
+shrinking the line height, so text aligns optically with icons across
+fonts. Inherited; s.CapCenter(false) opts out inside a CapCenter
+container or theme.`},
 	{"DecorationColor", "DecorationColor", "color", `colors the underlines and strikethroughs of the text, as CSS's
 text-decoration-color.`},
 	{"DecorationThickness", "DecorationThickness", "num", `is the thickness in DIPs of the underlines and strikethroughs of the

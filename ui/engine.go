@@ -1373,7 +1373,7 @@ func (e *engine) setTheme(t *Theme) {
 	lit := t != e.lit
 	e.lit = t
 	if t = e.drawnTheme(t); t != e.theme {
-		text := t.Font != e.theme.Font || t.FontSize != e.theme.FontSize
+		text := t.Font != e.theme.Font || t.FontSize != e.theme.FontSize || t.CapCenter != e.theme.CapCenter
 		spaced := t.Space(1) != e.theme.Space(1)
 		rounded := t.Radius != e.theme.Radius
 		old := e.theme

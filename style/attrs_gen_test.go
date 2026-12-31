@@ -79,6 +79,7 @@ func TestWordsDecode(t *testing.T) {
 		{&underlineOp, unsafe.Sizeof(*new(bool))},
 		{&strikethroughOp, unsafe.Sizeof(*new(bool))},
 		{&fixedLineHeightOp, unsafe.Sizeof(*new(float32))},
+		{&capCenterOp, unsafe.Sizeof(*new(bool))},
 		{&decorationColorOp, unsafe.Sizeof(*new(Color))},
 		{&decorationThicknessOp, unsafe.Sizeof(*new(float32))},
 		{&underlineOffsetOp, unsafe.Sizeof(*new(float32))},
@@ -284,6 +285,9 @@ func TestWordsDecode(t *testing.T) {
 	}
 	if got, want := Resolve(FixedLineHeight(float32(3.5))).FixedLineHeight(), float32(float32(3.5)); got != want {
 		t.Errorf("FixedLineHeight(%v) reads back %v", want, got)
+	}
+	if got, want := Resolve(CapCenter(true)).CapCenter(), bool(true); got != want {
+		t.Errorf("CapCenter(%v) reads back %v", want, got)
 	}
 	if got, want := Resolve(DecorationColor(RGB(1, 2, 3))).DecorationColor(), Color(RGB(1, 2, 3)); got != want {
 		t.Errorf("DecorationColor(%v) reads back %v", want, got)

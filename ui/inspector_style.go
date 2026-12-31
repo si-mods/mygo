@@ -331,6 +331,7 @@ var styleFields = []styleField{
 	boolField("Underline", true, func(s *cstyle) *bool { return &s.Underline }),
 	boolField("Strikethrough", true, func(s *cstyle) *bool { return &s.Strikethrough }),
 	floatField("FixedLineHeight", true, func(s *cstyle) *float32 { return &s.FixedLineHeight }),
+	boolField("CapCenter", true, func(s *cstyle) *bool { return &s.CapCenter }),
 	boolField("WavyUnderline", true, func(s *cstyle) *bool { return &s.WavyUnderline }),
 	boolField("DottedUnderline", true, func(s *cstyle) *bool { return &s.DottedUnderline }),
 	colorField("DecorationColor", true, func(s *cstyle) *style.Color { return &s.DecorationColor }),

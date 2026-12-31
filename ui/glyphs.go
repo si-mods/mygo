@@ -42,16 +42,16 @@ func (f Font) style() text.Style {
 }
 
 // FontMetrics are the vertical metrics of a font, in DIPs: how far its
-// glyphs reach above and below the baseline, and the gap it leaves
-// between lines.
+// glyphs reach above and below the baseline, the gap it leaves between
+// lines, and the height of its capital letters.
 type FontMetrics struct {
-	Ascent, Descent, LineGap float32
+	Ascent, Descent, LineGap, CapHeight float32
 }
 
 // Metrics returns the font's metrics.
 func (f Font) Metrics() FontMetrics {
-	a, d, h := text.Shared().Metrics(f.style())
-	return FontMetrics{Ascent: a, Descent: d, LineGap: max(h-a-d, 0)}
+	a, d, h, c := text.Shared().MetricsCap(f.style())
+	return FontMetrics{Ascent: a, Descent: d, LineGap: max(h-a-d, 0), CapHeight: c}
 }
 
 // Glyph is a glyph that Shape placed, which Painter.Glyphs paints.

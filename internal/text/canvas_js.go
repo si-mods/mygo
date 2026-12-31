@@ -143,6 +143,9 @@ func (e *canvasEngine) font(style Style) *Font {
 	} else {
 		f.Ascent, f.Descent = size*0.9, size*0.25
 	}
+	if capH := e.ctx.Call("measureText", "H").Get("actualBoundingBoxAscent"); capH.Type() == js.TypeNumber && capH.Float() > 0 {
+		f.CapHeight = float32(capH.Float())
+	}
 	// Underlines a tenth of an em below the baseline, strikethroughs
 	// through the middle of an x.
 	thick := max(size/14, 1)
