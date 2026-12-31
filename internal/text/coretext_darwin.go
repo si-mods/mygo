@@ -139,6 +139,7 @@ var ct struct {
 	dataGetLength         func(data uintptr) int
 	dataGetBytePtr        func(data uintptr) *byte
 	fontGetBoundingRects  func(font uintptr, orientation uint32, glyphs *uint16, rects *cgRect, n int) cgRect
+	fontGetGlyphsForChars func(font uintptr, chars *uint16, glyphs *uint16, count int) bool
 	fontDrawGlyphs        func(font uintptr, glyphs *uint16, positions *cgPoint, n int, context uintptr)
 	paragraphStyleCreate  func(settings *ctParagraphStyleSetting, n int) uintptr
 	typesetterCreate      func(str uintptr) uintptr
@@ -284,6 +285,7 @@ func loadCoreText() error {
 	bind(text, &ct.fontGetMatrix, "CTFontGetMatrix")
 	bind(text, &ct.fontGetSymbolicTraits, "CTFontGetSymbolicTraits")
 	bind(text, &ct.fontGetBoundingRects, "CTFontGetBoundingRectsForGlyphs")
+	bind(text, &ct.fontGetGlyphsForChars, "CTFontGetGlyphsForCharacters")
 	bind(text, &ct.fontDrawGlyphs, "CTFontDrawGlyphs")
 	bind(text, &ct.paragraphStyleCreate, "CTParagraphStyleCreate")
 	bind(text, &ct.suggestLineBreak, "CTTypesetterSuggestLineBreak")
@@ -1050,7 +1052,7 @@ func (e *coreText) fontOf(font uintptr) *Font {
 		Ascent:    float32(ct.fontGetAscent(font)),
 		Descent:   float32(ct.fontGetDescent(font)),
 		LineGap:   float32(ct.fontGetLeading(font)),
-		CapHeight: float32(ct.fontGetCapHeight(font)),
+		CapHeight: ctCapHeight(font),
 		native:    font,
 		shaded:  e.smooth && !color,
 		// Smoothing thickens glyphs, whatever the user's setting.
@@ -1061,6 +1063,23 @@ func (e *coreText) fontOf(font uintptr) *Font {
 	e.fonts[h] = append(e.fonts[h], f)
 	e.native[font] = f
 	return f
+}
+
+// ctCapHeight returns the font's capital height from its 'H' glyph bounds when
+// present, falling back to CTFontGetCapHeight. CJK fonts such as PingFang SC
+// set OS/2 sCapHeight to the ideographic ascender (~0.86 em) rather than their
+// Latin capital height (~0.72 em).
+func ctCapHeight(font uintptr) float32 {
+	ch := uint16('H')
+	var g uint16
+	if ct.fontGetGlyphsForChars(font, &ch, &g, 1) && g != 0 {
+		var r cgRect
+		ct.fontGetBoundingRects(font, ctFontOrientationDefault, &g, &r, 1)
+		if top := r.y + r.h; top > 0 {
+			return float32(top)
+		}
+	}
+	return float32(ct.fontGetCapHeight(font))
 }
 
 func (e *coreText) shape(text []rune, style Style, spans []Span, width float32, rtl, wholeWords bool) []shapedLine {
