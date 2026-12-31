@@ -15,6 +15,11 @@ func TestCapHeightMetric(t *testing.T) {
 	if math.Abs(float64(cap24-cap12*2)) > 0.5 {
 		t.Errorf("capHeight at 24 DIP = %v, want ~2x %v", cap24, cap12)
 	}
+	// PingFang SC reports 0.86*size via CTFontGetCapHeight; measuring 'H' bounds keeps it near actual cap height.
+	_, _, _, pfCap := s.MetricsCap(Style{Family: "PingFang SC", Size: 12})
+	if pfCap > 12*0.80 {
+		t.Errorf("PingFang SC capHeight at 12 DIP = %v (%.3f*size), want <= 0.80*size", pfCap, pfCap/12)
+	}
 }
 
 func TestCapCenterBaseline(t *testing.T) {
