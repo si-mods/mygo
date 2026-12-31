@@ -47,7 +47,7 @@ func TestCapCenterBaseline(t *testing.T) {
 				if math.Abs(float64(ln.Height-plain.Lines[i].Height)) > 0.01 {
 					t.Errorf("line %d height = %v, want unchanged %v", i, ln.Height, plain.Lines[i].Height)
 				}
-				wantBase := ln.Y + (ln.Height+capH)/2
+				wantBase := ln.Y + (ln.Height+capH)/2 + tc.style.FontSize()*0.025
 				if math.Abs(float64(ln.Baseline-wantBase)) > 0.01 {
 					t.Errorf("line %d baseline = %v, want %v (y=%v h=%v cap=%v)", i, ln.Baseline, wantBase, ln.Y, ln.Height, capH)
 				}

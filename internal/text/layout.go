@@ -2276,7 +2276,9 @@ func line(p Params, text []rune, sl shapedLine, offset int, rtl bool, m lineMetr
 		line.Baseline = *y + (line.Height-line.Ascent-line.Descent)/2 + line.Ascent
 	}
 	if p.Style.CapCenter && !hasSpanShift && m.capHeight > 0 {
-		line.Baseline = *y + (line.Height+m.capHeight)/2
+		// Offset by 0.025*size so CJK ideographs and Latin ascenders sit
+		// optically seated beside icons instead of floating high.
+		line.Baseline = *y + (line.Height+m.capHeight)/2 + size*0.025
 	}
 	for i := range line.Glyphs {
 		line.Glyphs[i].X -= x0

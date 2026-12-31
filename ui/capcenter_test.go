@@ -36,9 +36,10 @@ func TestCapCenterThemeAndStyleInheritance(t *testing.T) {
 	defer tt.Close()
 
 	baseThemed := baselineAt(t, tt, themedEl)
+	wantMid := rowH/2 + size*0.025
 	capMid := baseThemed - capH/2
-	if math.Abs(float64(capMid-rowH/2)) > 0.05 {
-		t.Errorf("CapCenter theme optical center = %v, want %v (baseline=%v cap=%v)", capMid, rowH/2, baseThemed, capH)
+	if math.Abs(float64(capMid-wantMid)) > 0.05 {
+		t.Errorf("CapCenter theme optical center = %v, want %v (baseline=%v cap=%v)", capMid, wantMid, baseThemed, capH)
 	}
 
 	// Verify explicit s.CapCenter(false) overrides Theme.CapCenter.
@@ -76,7 +77,8 @@ func TestCapCenterThemeToggle(t *testing.T) {
 	ctx.SetTheme(&th)
 	tt.Frame()
 	capMid := baselineAt(t, tt, label) - capH/2
-	if math.Abs(float64(capMid-12)) > 0.05 {
-		t.Errorf("after toggling Theme.CapCenter=true, optical center = %v, want 12", capMid)
+	wantMid := float32(12) + 12*0.025
+	if math.Abs(float64(capMid-wantMid)) > 0.05 {
+		t.Errorf("after toggling Theme.CapCenter=true, optical center = %v, want %v", capMid, wantMid)
 	}
 }
