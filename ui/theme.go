@@ -84,6 +84,10 @@ type Theme struct {
 	Radius   float32
 	FontSize float32
 	Font     string
+	// CapCenter aligns every text line's baseline so the font's cap-height
+	// band sits vertically centered inside the line box, keeping text
+	// optically aligned with icons and controls across fonts.
+	CapCenter bool
 	// Spacing is the unit of room that Space measures in, to size the
 	// paddings and gaps of an app's own elements in step: 4 by default,
 	// 3 compact, 5 roomy; 0 is 4. The built-in widgets' paddings, gaps

@@ -168,24 +168,24 @@ func (s *cstyle) hasAny(m [sa.MaskWords]uint64) bool {
 
 // textUnitsMask marks all text-related units in cstyle.set, and
 // rareTextUnitsMask marks the rarer subset checked by inheritText.
-var textUnitsMask = [sa.MaskWords]uint64{
-	1: 1<<(sa.UFont-64) | 1<<(sa.UFontSize-64) | 1<<(sa.UFontWeight-64) | 1<<(sa.UItalic-64) |
-		1<<(sa.UTextAlign-64) | 1<<(sa.UTextColor-64) | 1<<(sa.ULineHeight-64) | 1<<(sa.ULetterSpacing-64) |
-		1<<(sa.UMaxLines-64) | 1<<(sa.UNoWrap-64) | 1<<(sa.USingleLine-64) | 1<<(sa.UUnderline-64) |
-		1<<(sa.UStrikethrough-64) | 1<<(sa.UFixedLineHeight-64) | 1<<(sa.UWavyUnderline-64) | 1<<(sa.UDottedUnderline-64) |
-		1<<(sa.UDecorationColor-64) | 1<<(sa.UDecorationThickness-64) | 1<<(sa.UUnderlineOffset-64) | 1<<(sa.UBaselineShift-64) | 1<<(sa.UTextBackground-64) |
-		1<<(sa.UTextStroke-64) | 1<<(sa.UTextShadow-64) | 1<<(sa.UFontFeatures-64) | 1<<(sa.UTabSize-64) |
-		1<<(sa.UBalance-64) | 1<<(sa.UPretty-64) | 1<<(sa.UBreakAll-64) | 1<<(sa.UEllipsis-64) | 1<<(sa.USelectionColor-64) |
-		1<<(sa.UCaretColor-64) | 1<<(sa.UPlaceholderColor-64) | 1<<(sa.UCaretWidth-64),
-}
+var textUnitsMask = unitMask(
+	sa.UFont, sa.UFontSize, sa.UFontWeight, sa.UItalic,
+	sa.UTextAlign, sa.UTextColor, sa.ULineHeight, sa.ULetterSpacing,
+	sa.UMaxLines, sa.UNoWrap, sa.USingleLine, sa.UUnderline,
+	sa.UStrikethrough, sa.UFixedLineHeight, sa.UCapCenter, sa.UWavyUnderline, sa.UDottedUnderline,
+	sa.UDecorationColor, sa.UDecorationThickness, sa.UUnderlineOffset, sa.UBaselineShift, sa.UTextBackground,
+	sa.UTextStroke, sa.UTextShadow, sa.UFontFeatures, sa.UTabSize,
+	sa.UBalance, sa.UPretty, sa.UBreakAll, sa.UEllipsis, sa.USelectionColor,
+	sa.UCaretColor, sa.UPlaceholderColor, sa.UCaretWidth,
+)
 
-var rareTextUnitsMask = [sa.MaskWords]uint64{
-	1: 1<<(sa.UWavyUnderline-64) | 1<<(sa.UDottedUnderline-64) | 1<<(sa.UDecorationColor-64) |
-		1<<(sa.UDecorationThickness-64) | 1<<(sa.UUnderlineOffset-64) | 1<<(sa.UTextBackground-64) |
-		1<<(sa.UTextStroke-64) | 1<<(sa.UTextShadow-64) | 1<<(sa.UFontFeatures-64) | 1<<(sa.UTabSize-64) |
-		1<<(sa.USelectionColor-64) | 1<<(sa.UCaretColor-64) | 1<<(sa.UPlaceholderColor-64) | 1<<(sa.UCaretWidth-64) |
-		1<<(sa.UBreakAll-64),
-}
+var rareTextUnitsMask = unitMask(
+	sa.UWavyUnderline, sa.UDottedUnderline, sa.UDecorationColor,
+	sa.UDecorationThickness, sa.UUnderlineOffset, sa.UTextBackground,
+	sa.UTextStroke, sa.UTextShadow, sa.UFontFeatures, sa.UTabSize,
+	sa.USelectionColor, sa.UCaretColor, sa.UPlaceholderColor, sa.UCaretWidth,
+	sa.UBreakAll,
+)
 
 // textStyleOf returns the inherited text style of id.
 func (e *engine) textStyleOf(id nodeID) textStyle {
@@ -195,8 +195,8 @@ func (e *engine) textStyleOf(id nodeID) textStyle {
 	var weight style.Weight
 	// The nearest element whose style sets a property gives it, a zero
 	// an attribute gave too: s.Italic(false) inside italics is upright.
-	var italic, famSet, colorSet, alignSet, linesSet, wrapSet, lhSet, waveSet bool
-	var italicSet, underSet, strikeSet, lsSet, tabSet, breakSet bool
+	var italic, capCenter, famSet, colorSet, alignSet, linesSet, wrapSet, lhSet, waveSet bool
+	var italicSet, capSet, underSet, strikeSet, lsSet, tabSet, breakSet bool
 	var lang, features string
 	for p := id; p != 0; p = e.n(p).parent {
 		if lang == "" {
@@ -230,6 +230,9 @@ func (e *engine) textStyleOf(id nodeID) textStyle {
 		}
 		if !lhSet && (s.LineHeight != 0 || s.FixedLineHeight != 0) {
 			lh, fixed, lhSet = s.LineHeight, s.FixedLineHeight, true
+		}
+		if !capSet && s.has(sa.UCapCenter) {
+			capCenter, capSet = s.CapCenter, true
 		}
 		if !lsSet && s.has(sa.ULetterSpacing) {
 			ls, lsSet = s.LetterSpacing, true
@@ -276,13 +279,16 @@ func (e *engine) textStyleOf(id nodeID) textStyle {
 			}
 		}
 	}
-	if fam == "" || size == 0 {
+	if fam == "" || size == 0 || !capSet {
 		t := e.themeOf(id)
 		if fam == "" {
 			fam = t.Font
 		}
 		if size == 0 {
 			size = t.FontSize
+		}
+		if !capSet {
+			capCenter = t.CapCenter
 		}
 	}
 	if !colorSet {
@@ -296,7 +302,7 @@ func (e *engine) textStyleOf(id nodeID) textStyle {
 		e.text.UseTabSize()
 	}
 	out.ts = text.Style{Family: fam, Size: size, Weight: int(weight), Italic: italic, LineHeight: lh, LetterSpacing: ls, Lang: lang,
-		Features: features, TabSize: tab, ExactLineHeight: fixed > 0} // whatever fonts its runs fall back to (#2016)
+		Features: features, TabSize: tab, ExactLineHeight: fixed > 0, CapCenter: capCenter} // whatever fonts its runs fall back to (#2016)
 	out.lineH = lh
 	return out
 }

@@ -787,6 +787,18 @@ func (e *pangoEngine) fontOf(font uintptr) *Font {
 		}
 		l.metricsUnref(m)
 	}
+	if l.fontGetHBFont != 0 && l.hbNominalGlyph != 0 {
+		if hb, _, _ := purego.SyscallN(l.fontGetHBFont, font); hb != 0 {
+			var glyph uint32
+			if ok, _, _ := purego.SyscallN(l.hbNominalGlyph, hb, uintptr(uint32('H')), uintptr(unsafe.Pointer(&glyph))); int32(ok) != 0 {
+				var ink, logical pangoRectangle
+				l.fontGetGlyphExtents(font, glyph, &ink, &logical)
+				if ink.y < 0 {
+					f.CapHeight = float32(-ink.y) / pangoScale
+				}
+			}
+		}
+	}
 	e.fonts[font] = f
 	return f
 }

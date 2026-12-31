@@ -167,9 +167,9 @@ type bitmap struct {
 type Font struct {
 	// Size is the em size in DIPs.
 	Size float32
-	// Ascent, Descent and LineGap are the font's vertical metrics in
-	// DIPs.
-	Ascent, Descent, LineGap float32
+	// Ascent, Descent, LineGap and CapHeight are the font's vertical
+	// metrics in DIPs.
+	Ascent, Descent, LineGap, CapHeight float32
 
 	native uintptr // the engine's font
 	// data is what an engine keeps of the font in Go, which lives as long

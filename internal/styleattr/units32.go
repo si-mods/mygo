@@ -124,9 +124,10 @@ const (
 	OffUnderline           uintptr = 458
 	OffStrikethrough       uintptr = 459
 	OffFixedLineHeight     uintptr = 460
-	OffWavyUnderline       uintptr = 464
-	OffDottedUnderline     uintptr = 465
-	OffDecorationColor     uintptr = 466
+	OffCapCenter           uintptr = 464
+	OffWavyUnderline       uintptr = 465
+	OffDottedUnderline     uintptr = 466
+	OffDecorationColor     uintptr = 468
 	OffDecorationThickness uintptr = 480
 	OffUnderlineOffset     uintptr = 484
 	OffBaselineShift       uintptr = 488
@@ -281,7 +282,8 @@ var Units = [NUnits]Unit{
 	{460, 4, UnitBytes},
 	{464, 1, UnitBytes},
 	{465, 1, UnitBytes},
-	{466, 12, UnitBytes},
+	{466, 1, UnitBytes},
+	{468, 12, UnitBytes},
 	{480, 4, UnitBytes},
 	{484, 4, UnitBytes},
 	{488, 4, UnitBytes},

@@ -38,6 +38,11 @@ type Style struct {
 	// baseline still grow it. Without it a run in a taller font grows the
 	// line.
 	ExactLineHeight bool
+	// CapCenter places each line's baseline so the primary font's cap-height
+	// band ([baseline-CapHeight, baseline]) sits vertically centered inside
+	// line.Height, without shrinking line.Height so descenders and CJK ink
+	// never clip.
+	CapCenter bool
 	// LetterSpacing adds DIPs after every character; negative tightens.
 	LetterSpacing float32
 	// Features are OpenType features, comma separated: a tag turns one
@@ -690,8 +695,8 @@ func hashParams(p *Params) uint64 {
 	h = (h ^ (uint64(math.Float32bits(p.Style.Size+0)) | uint64(math.Float32bits(p.Width+0))<<32)) * prime
 	h = (h ^ (uint64(p.Style.Weight) ^ uint64(p.MaxLines)<<16 ^ uint64(p.Align)<<32)) * prime
 	var flags uint64
-	for i, b := range [11]bool{
-		p.Style.Italic, p.NoWrap, p.RTL, p.KeepSpaces, p.NoBreakWords,
+	for i, b := range [12]bool{
+		p.Style.Italic, p.Style.CapCenter, p.NoWrap, p.RTL, p.KeepSpaces, p.NoBreakWords,
 		p.Justify, p.Balance, p.Pretty, p.TruncateMiddle, p.TruncateStart, p.BreakAll,
 	} {
 		if b {
@@ -1702,11 +1707,18 @@ func (s *System) Shape(p Params) *Layout {
 
 // Metrics returns the ascent, descent and default line height of a style.
 func (s *System) Metrics(style Style) (ascent, descent, lineHeight float32) {
+	a, d, lh, _ := s.MetricsCap(style)
+	return a, d, lh
+}
+
+// MetricsCap returns the style's font's ascent, descent, line height, and
+// cap height in DIPs.
+func (s *System) MetricsCap(style Style) (ascent, descent, lineHeight, capHeight float32) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.takeAppFonts()
 	m := metricsOf(s.font(style), style)
-	return m.ascent, m.descent, m.lineHeight
+	return m.ascent, m.descent, m.lineHeight, m.capHeight
 }
 
 // font returns the font of a style.
@@ -1725,15 +1737,18 @@ func (s *System) font(style Style) *Font {
 
 // lineMetrics are the vertical metrics of a style's lines.
 type lineMetrics struct {
-	ascent, descent, lineHeight float32
+	ascent, descent, lineHeight, capHeight float32
 }
 
 func metricsOf(f *Font, style Style) lineMetrics {
 	size := style.FontSize()
-	m := lineMetrics{ascent: size * 0.8, descent: size * 0.2}
+	m := lineMetrics{ascent: size * 0.8, descent: size * 0.2, capHeight: size * 0.72}
 	gap := float32(0)
 	if f != nil && f.Ascent > 0 {
 		m.ascent, m.descent, gap = f.Ascent, f.Descent, max(f.LineGap, 0)
+		if f.CapHeight > 0 {
+			m.capHeight = f.CapHeight
+		}
 	}
 	m.lineHeight = m.ascent + m.descent + gap
 	if style.LineHeight > 0 {
@@ -2166,6 +2181,7 @@ func line(p Params, text []rune, sl shapedLine, offset int, rtl bool, m lineMetr
 		lead = min((m.lineHeight-m.ascent-m.descent)/2, 0)
 	}
 	up, down := m.ascent+lead, m.descent+lead
+	var hasSpanShift bool
 	x0 := float32(math.MaxFloat32)
 	starts := *buf
 	for _, run := range sl.runs {
@@ -2212,6 +2228,7 @@ func line(p Params, text []rune, sl shapedLine, offset int, rtl bool, m lineMetr
 				}
 				g.Runes = max(next-g.Cluster, 1)
 				if sp := spanAt(spans, g.Cluster); sp != nil {
+					hasSpanShift = true
 					// A span shifted off the baseline takes its glyphs and
 					// the room they need with it.
 					shift := sp.BaselineShift
@@ -2257,6 +2274,9 @@ func line(p Params, text []rune, sl shapedLine, offset int, rtl bool, m lineMetr
 	} else {
 		line.Height = max(m.lineHeight, line.Ascent+line.Descent)
 		line.Baseline = *y + (line.Height-line.Ascent-line.Descent)/2 + line.Ascent
+	}
+	if p.Style.CapCenter && !hasSpanShift && m.capHeight > 0 {
+		line.Baseline = *y + (line.Height+m.capHeight)/2
 	}
 	for i := range line.Glyphs {
 		line.Glyphs[i].X -= x0

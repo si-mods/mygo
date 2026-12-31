@@ -301,7 +301,7 @@ func TestComposeOverNothing(t *testing.T) {
 func TestTextDiffRange(t *testing.T) {
 	typ := reflect.TypeFor[cstyle]()
 	for _, name := range []string{"Font", "FontSize", "FontWeight", "Italic", "LineHeight", "LetterSpacing",
-		"TextAlign", "MaxLines", "NoWrap", "SingleLine", "FixedLineHeight", "FontFeatures", "TabSize",
+		"TextAlign", "MaxLines", "NoWrap", "SingleLine", "FixedLineHeight", "CapCenter", "FontFeatures", "TabSize",
 		"Balance", "Pretty", "BreakAll", "Ellipsis", "BaselineShift", "TextColor", "Underline", "Strikethrough",
 		"WavyUnderline", "DottedUnderline", "DecorationColor", "DecorationThickness", "UnderlineOffset",
 		"TextBackground", "TextStroke", "TextShadow", "SelectionColor", "CaretColor", "PlaceholderColor", "CaretWidth"} {

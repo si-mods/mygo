@@ -6,7 +6,7 @@ package styleattr
 // words.
 const (
 	MaskWords = 3
-	NUnits    = 151
+	NUnits    = 152
 )
 
 // The units of a resolved style, by their names.
@@ -120,48 +120,49 @@ const (
 	UUnderline           = 106
 	UStrikethrough       = 107
 	UFixedLineHeight     = 108
-	UWavyUnderline       = 109
-	UDottedUnderline     = 110
-	UDecorationColor     = 111
-	UDecorationThickness = 112
-	UUnderlineOffset     = 113
-	UBaselineShift       = 114
-	UTextBackground      = 115
-	UTextStroke          = 116
-	UTextShadow          = 117
-	UFontFeatures        = 118
-	UTabSize             = 119
-	UBalance             = 120
-	UPretty              = 121
-	UBreakAll            = 122
-	UEllipsis            = 123
-	USelectionColor      = 124
-	UCaretColor          = 125
-	UPlaceholderColor    = 126
-	UCaretWidth          = 127
-	UHover               = 128
-	UPressed             = 129
-	UFocused             = 130
-	UFocusVisible        = 131
-	UDisabled            = 132
-	UChecked             = 133
-	UInvalid             = 134
-	UFocusWithin         = 135
-	UGroupHover          = 136
-	UGroupPressed        = 137
-	UGroupFocusWithin    = 138
-	UTransition          = 139
-	UEnter               = 140
-	UExit                = 141
-	UAutoRows            = 142
-	UAutoColumns         = 143
-	UAutoFlow            = 144
-	UOrder               = 145
-	UHitSlopTop          = 146
-	UHitSlopRight        = 147
-	UHitSlopBottom       = 148
-	UHitSlopLeft         = 149
-	UHitSlopFlags        = 150
+	UCapCenter           = 109
+	UWavyUnderline       = 110
+	UDottedUnderline     = 111
+	UDecorationColor     = 112
+	UDecorationThickness = 113
+	UUnderlineOffset     = 114
+	UBaselineShift       = 115
+	UTextBackground      = 116
+	UTextStroke          = 117
+	UTextShadow          = 118
+	UFontFeatures        = 119
+	UTabSize             = 120
+	UBalance             = 121
+	UPretty              = 122
+	UBreakAll            = 123
+	UEllipsis            = 124
+	USelectionColor      = 125
+	UCaretColor          = 126
+	UPlaceholderColor    = 127
+	UCaretWidth          = 128
+	UHover               = 129
+	UPressed             = 130
+	UFocused             = 131
+	UFocusVisible        = 132
+	UDisabled            = 133
+	UChecked             = 134
+	UInvalid             = 135
+	UFocusWithin         = 136
+	UGroupHover          = 137
+	UGroupPressed        = 138
+	UGroupFocusWithin    = 139
+	UTransition          = 140
+	UEnter               = 141
+	UExit                = 142
+	UAutoRows            = 143
+	UAutoColumns         = 144
+	UAutoFlow            = 145
+	UOrder               = 146
+	UHitSlopTop          = 147
+	UHitSlopRight        = 148
+	UHitSlopBottom       = 149
+	UHitSlopLeft         = 150
+	UHitSlopFlags        = 151
 )
 
 // UnitNames are the names of the units, which the inspector reads.
@@ -275,6 +276,7 @@ var UnitNames = [NUnits]string{
 	"Underline",
 	"Strikethrough",
 	"FixedLineHeight",
+	"CapCenter",
 	"WavyUnderline",
 	"DottedUnderline",
 	"DecorationColor",
@@ -320,4 +322,4 @@ var UnitNames = [NUnits]string{
 }
 
 // stateUnits are the bits of the units that are states.
-var stateUnits = [MaskWords]uint64{0x0, 0x0, 0x37ff}
+var stateUnits = [MaskWords]uint64{0x0, 0x0, 0x6ffe}

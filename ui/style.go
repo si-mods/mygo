@@ -240,6 +240,10 @@ type cstyle struct {
 	// FixedLineHeight is the height of a line in DIPs, whatever the font
 	// size, over LineHeight: rows of text that line up with a grid.
 	FixedLineHeight float32
+	// CapCenter centers each line's cap-height band vertically in its line
+	// box without shrinking the line height, so text aligns optically with
+	// icons across fonts. Inherited; falls back to Theme.CapCenter.
+	CapCenter bool
 	// WavyUnderline and DottedUnderline underline the text in a wave, as
 	// spell checkers mark a word, or in dots. DecorationColor and
 	// DecorationThickness are the color and thickness in DIPs of its
@@ -1497,7 +1501,7 @@ func textDiff(a, b *cstyle) uint32 {
 	if a.Font != b.Font || a.FontSize != b.FontSize || a.FontWeight != b.FontWeight ||
 		a.Italic != b.Italic || a.LineHeight != b.LineHeight || a.LetterSpacing != b.LetterSpacing ||
 		a.TextAlign != b.TextAlign || a.MaxLines != b.MaxLines || a.NoWrap != b.NoWrap || a.SingleLine != b.SingleLine ||
-		a.FixedLineHeight != b.FixedLineHeight || a.FontFeatures != b.FontFeatures || a.TabSize != b.TabSize ||
+		a.FixedLineHeight != b.FixedLineHeight || a.CapCenter != b.CapCenter || a.FontFeatures != b.FontFeatures || a.TabSize != b.TabSize ||
 		a.Balance != b.Balance || a.Pretty != b.Pretty || a.BreakAll != b.BreakAll || a.Ellipsis != b.Ellipsis || a.BaselineShift != b.BaselineShift {
 		d |= dirtyText | dirtyLayout | dirtyPaint | dirtyInherit
 	}
@@ -1525,7 +1529,7 @@ func sameRange(a, b *cstyle, from, to uintptr) bool {
 // shaped, and when painted.
 var (
 	hasLayout    = unitMask(sa.UGapX, sa.UGapY)
-	hasText      = unitMask(sa.UItalic, sa.ULetterSpacing, sa.UNoWrap, sa.UTabSize)
+	hasText      = unitMask(sa.UItalic, sa.ULetterSpacing, sa.UNoWrap, sa.UTabSize, sa.UCapCenter)
 	hasTextPaint = unitMask(sa.UUnderline, sa.UStrikethrough, sa.UWavyUnderline, sa.UDottedUnderline)
 )
 
